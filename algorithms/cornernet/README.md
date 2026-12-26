@@ -1,12 +1,12 @@
 # CornerNet-Lite (Paired Keypoint Detector)
 
-Unofficial TensorFlow 2.16+ / Keras 3 implementation of [Law & Deng (ECCV 2018), "CornerNet: Detecting Objects as Paired Keypoints"](https://arxiv.org/abs/1808.01244), adapted to share the exact same `MobileNetV2(alpha=0.35)` + `FPN` backbone (upsampled 2× from `P3` to stride 4).
+Unofficial TensorFlow 2.16+ / Keras 3 implementation of [Law & Deng (ECCV 2018), "CornerNet: Detecting Objects as Paired Keypoints"](https://arxiv.org/abs/1808.01244), adapted to share the exact same `MobileNetV2(alpha=1.0)` + `FPN(64)` backbone (upsampled 2× from `P3` to stride 4) on Pascal VOC 2007 (`person`, `car`, `dog`).
 
 My Slide: [Google Slide](https://docs.google.com/presentation/d/1kgDJKf9YVrcqI2nLHaoO2QCfR-UYsQh0dMG6Izc-tPA/edit?usp=sharing)
 
 ## Key Mechanism
 
-For triangles or irregular silhouettes, the top-left and bottom-right corners of the bounding box sit over **empty background**. CornerNet introduces directional **Corner Pooling** to project edge evidence into those empty corners via `O(log W)` differentiable prefix maxima:
+For people, dogs, or irregular silhouettes, the top-left and bottom-right corners of the bounding box sit over **empty background**. CornerNet introduces directional **Corner Pooling** to project edge evidence into those empty corners via statically unrolled `O(log W)` differentiable prefix maxima (with `tf.while_loop` fallback for dynamic shapes):
 
 ```text
 1. Top-Left & Bottom-Right Corner Pooling
@@ -28,5 +28,7 @@ At inference, 3×3 max-pool peak NMS extracts top-K top-left and bottom-right co
 ## Run
 
 ```bash
-python train.py --cfg_path ./cfg/toy.yaml --algo cornernet --epochs 20
+python train.py --cfg_path ./cfg/voc2007.yaml --algo cornernet --epochs 18
 ```
+
+Use `--cfg_path ./cfg/toy.yaml --backbone_weights none` for fast offline synthetic smoke runs.
