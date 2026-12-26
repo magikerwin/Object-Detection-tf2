@@ -95,3 +95,48 @@ def test_tfrecord_roundtrip(tmp_path: Path):
     assert classes.shape == (4, 4)
     assert labels.shape[0] == 4 and labels.shape[-1] == 5
     assert 0.0 <= float(tf.reduce_min(imgs)) and float(tf.reduce_max(imgs)) <= 1.0
+
+
+def test_voc2007_xml_parser_and_horizontal_flip(tmp_path: Path):
+    from dataset.voc2007 import append_horizontal_flips, parse_voc_xml
+
+    xml_text = """<annotation>
+      <size><width>200</width><height>100</height><depth>3</depth></size>
+      <object>
+        <name>person</name><difficult>0</difficult>
+        <bndbox><xmin>11</xmin><ymin>21</ymin><xmax>51</xmax><ymax>81</ymax></bndbox>
+      </object>
+      <object>
+        <name>dog</name><difficult>1</difficult>
+        <bndbox><xmin>60</xmin><ymin>10</ymin><xmax>90</xmax><ymax>60</ymax></bndbox>
+      </object>
+      <object>
+        <name>chair</name><difficult>0</difficult>
+        <bndbox><xmin>5</xmin><ymin>5</ymin><xmax>40</xmax><ymax>40</ymax></bndbox>
+      </object>
+    </annotation>"""
+    xml_path = tmp_path / "000001.xml"
+    xml_path.write_text(xml_text, encoding="utf-8")
+
+    ow, oh, boxes, cls_ids = parse_voc_xml(xml_path, {"person": 0, "car": 1, "dog": 2})
+    assert (ow, oh) == (200, 100)
+    assert cls_ids.tolist() == [0]
+    assert np.allclose(boxes, [[10.0, 20.0, 50.0, 80.0]])
+
+    # Horizontal flip mirrors valid box coordinates while keeping -1 padding intact.
+    imgs = np.zeros((1, 100, 200, 3), dtype=np.float32)
+    imgs[0, 20:80, 10:50, :] = 1.0
+    pad_b = np.full((1, 3, 4), -1.0, dtype=np.float32)
+    pad_b[0, 0] = boxes[0]
+    pad_c = np.full((1, 3), -1, dtype=np.int32)
+    pad_c[0, 0] = 0
+
+    out_i, out_gb, out_gc, out_pb, out_pc = append_horizontal_flips(
+        (imgs, [boxes], [cls_ids], pad_b, pad_c), image_size=(100, 200)
+    )
+    assert out_i.shape == (2, 100, 200, 3)
+    assert np.allclose(out_gb[1], [[150.0, 20.0, 190.0, 80.0]])
+    assert out_gc[1].tolist() == [0]
+    assert np.allclose(out_pb[1, 0], [150.0, 20.0, 190.0, 80.0])
+    assert np.all(out_pb[1, 1:] == -1.0) and np.all(out_pc[1, 1:] == -1)
+    assert float(out_i[1, 50, 170, 0]) == 1.0 and float(out_i[1, 50, 30, 0]) == 0.0
