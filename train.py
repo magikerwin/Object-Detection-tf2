@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 
 from absl import app, flags, logging
@@ -16,13 +17,14 @@ from algorithms.cornernet.model import getCornerNetModel
 from algorithms.cornernet.utils import decode_cornernet, encode_cornernet_batch
 from algorithms.fcos.losses import get_fcos_losses
 from algorithms.fcos.model import getFCOSModel
-from algorithms.fcos.utils import decode_fcos, encode_fcos_batch
+from algorithms.fcos.utils import DEFAULT_SCALE_RANGES, decode_fcos, encode_fcos_batch
 from algorithms.retinanet.losses import get_losses as get_retinanet_losses
 from algorithms.retinanet.model import getRetinaNetModel
 from algorithms.retinanet.utils import decode as decode_retinanet
 from algorithms.retinanet.utils import get_encode_func
 from dataset.synthetic import generate_detection_split
 from dataset.utils import load_yaml
+from dataset.voc2007 import append_horizontal_flips, load_voc2007_split
 
 FLAGS = flags.FLAGS
 flags.DEFINE_string("cfg_path", "./cfg/toy.yaml", "Path to YAML config file.")
@@ -44,6 +46,44 @@ def _normalize_gt_boxes(gt_boxes_list: list[np.ndarray], input_size: tuple[int, 
     return out
 
 
+def _extract_features_batched(
+    extractor: keras.Model, x_images: np.ndarray, batch_size: int = 32
+) -> list[np.ndarray]:
+    """Run a frozen backbone once in batches and return pyramid feature numpy arrays."""
+    buckets: list[list[np.ndarray]] | None = None
+    n = int(x_images.shape[0])
+    for start in range(0, n, batch_size):
+        outs = extractor(tf.constant(x_images[start : start + batch_size]), training=False)
+        if not isinstance(outs, (list, tuple)):
+            outs = [outs]
+        if buckets is None:
+            buckets = [[] for _ in outs]
+        for i, t in enumerate(outs):
+            buckets[i].append(t.numpy())
+    if buckets is None:
+        return []
+    return [np.concatenate(parts, axis=0) for parts in buckets]
+
+
+def _predict_batched(
+    model: keras.Model, x_images: np.ndarray, batch_size: int = 32
+) -> list[np.ndarray]:
+    """Run full end-to-end inference from raw RGB images in batches."""
+    buckets: list[list[np.ndarray]] | None = None
+    n = int(x_images.shape[0])
+    for start in range(0, n, batch_size):
+        outs = model(tf.constant(x_images[start : start + batch_size]), training=False)
+        if not isinstance(outs, (list, tuple)):
+            outs = [outs]
+        if buckets is None:
+            buckets = [[] for _ in outs]
+        for i, t in enumerate(outs):
+            buckets[i].append(t.numpy())
+    if buckets is None:
+        return []
+    return [np.concatenate(parts, axis=0) for parts in buckets]
+
+
 def train_and_evaluate(
     algo: str,
     cfg: dict,
@@ -52,6 +92,7 @@ def train_and_evaluate(
     epochs: int,
     backbone_weights: str | None = "imagenet",
     seed: int = 42,
+    precomputed_train_feats: list[np.ndarray] | None = None,
     verbose: bool = True,
 ) -> dict:
     """Train one detector and return metrics, timings, loss curves, and sample predictions."""
@@ -68,36 +109,78 @@ def train_and_evaluate(
     anchor_sizes = cfg.get("anchor_sizes", [[16, 16], [28, 28], [36, 36], [52, 52], [64, 64], [84, 84]])
     match_thresh = float(cfg.get("match_thresh", 0.45))
     ignore_thresh = float(cfg.get("ignore_thresh", 0.30))
+    backbone_alpha = float(cfg.get("backbone_alpha", 0.35))
+    fpn_channels = int(cfg.get("fpn_channels", 64))
+    trainable_backbone = bool(cfg.get("trainable_backbone", False))
+    max_obj = int(cfg.get("max_num_objects", 4))
+
+    if cfg.get("augment_hflip", False):
+        train_data = append_horizontal_flips(train_data, input_size)
 
     x_train, gt_b_tr, gt_c_tr, pad_b_tr, pad_c_tr = train_data
     x_val, gt_b_val, gt_c_val, _, _ = val_data
     val_gt_norm = _normalize_gt_boxes(gt_b_val, input_size)
 
-    optimizer = keras.optimizers.Adam(learning_rate=lr)
     n_train = int(x_train.shape[0])
+    total_steps = max(1, int(math.ceil(n_train / batch_size)) * max(1, epochs))
+    if cfg.get("lr_schedule") == "cosine":
+        lr_opt = keras.optimizers.schedules.CosineDecay(
+            initial_learning_rate=lr, decay_steps=total_steps, alpha=0.05
+        )
+    else:
+        lr_opt = lr
+    optimizer = keras.optimizers.Adam(learning_rate=lr_opt, clipnorm=5.0)
     rng = np.random.default_rng(seed)
+
+    def _resolve_train_net(full_model: keras.Model):
+        feats = precomputed_train_feats
+        if feats is None and backbone_weights == "imagenet" and not trainable_backbone:
+            feats = _extract_features_batched(full_model.extractor, x_train, batch_size=32)
+        if feats is not None:
+            return full_model.head_model, feats
+        return full_model, None
 
     if algo == "retinanet":
         num_anchors = len(anchor_sizes) // len(steps)
         priors = prior_box(input_size, steps, anchor_sizes)
         encode_fn = get_encode_func(input_size, priors, match_thresh, ignore_thresh)
         model = getRetinaNetModel(
-            input_shape, num_anchors, num_classes, weights_decay=wd, backbone_weights=backbone_weights
+            input_shape,
+            num_anchors,
+            num_classes,
+            weights_decay=wd,
+            backbone_weights=backbone_weights,
+            trainable_backbone=trainable_backbone,
+            backbone_alpha=backbone_alpha,
+            fpn_channels=fpn_channels,
         )
-        # Pre-encode static synthetic targets once for crisp CPU training speed.
+        train_net, feats = _resolve_train_net(model)
         y_enc = np.stack(
             [encode_fn(pad_b_tr[i], pad_c_tr[i]).numpy() for i in range(n_train)], axis=0
         )
 
-        @tf.function
-        def step_fn(xb, yb):
-            with tf.GradientTape() as tape:
-                preds = model(xb, training=True)
-                l_loc, l_cls = get_retinanet_losses(yb, preds, num_classes)
-                total = l_loc + l_cls
-            grads = tape.gradient(total, model.trainable_variables)
-            optimizer.apply_gradients(zip(grads, model.trainable_variables))
-            return total, l_loc, l_cls
+        if feats is not None:
+            @tf.function
+            def step_fn(c3, c4, c5, yb):
+                with tf.GradientTape() as tape:
+                    preds = train_net([c3, c4, c5], training=True)
+                    l_loc, l_cls = get_retinanet_losses(yb, preds, num_classes)
+                    reg = tf.add_n(train_net.losses) if train_net.losses else tf.constant(0.0)
+                    total = 2.0 * l_loc + l_cls + reg
+                grads = tape.gradient(total, train_net.trainable_variables)
+                optimizer.apply_gradients(zip(grads, train_net.trainable_variables))
+                return total, l_loc, l_cls
+        else:
+            @tf.function
+            def step_fn(xb, yb):
+                with tf.GradientTape() as tape:
+                    preds = train_net(xb, training=True)
+                    l_loc, l_cls = get_retinanet_losses(yb, preds, num_classes)
+                    reg = tf.add_n(train_net.losses) if train_net.losses else tf.constant(0.0)
+                    total = 2.0 * l_loc + l_cls + reg
+                grads = tape.gradient(total, train_net.trainable_variables)
+                optimizer.apply_gradients(zip(grads, train_net.trainable_variables))
+                return total, l_loc, l_cls
 
         loss_history = []
         for ep in range(epochs):
@@ -105,7 +188,15 @@ def train_and_evaluate(
             ep_losses = []
             for s in range(0, n_train, batch_size):
                 idx = order[s : s + batch_size]
-                tot, _, _ = step_fn(tf.constant(x_train[idx]), tf.constant(y_enc[idx]))
+                if feats is not None:
+                    tot, _, _ = step_fn(
+                        tf.constant(feats[0][idx]),
+                        tf.constant(feats[1][idx]),
+                        tf.constant(feats[2][idx]),
+                        tf.constant(y_enc[idx]),
+                    )
+                else:
+                    tot, _, _ = step_fn(tf.constant(x_train[idx]), tf.constant(y_enc[idx]))
                 ep_losses.append(float(tot.numpy()))
             mean_l = float(np.mean(ep_losses))
             loss_history.append(round(mean_l, 4))
@@ -113,8 +204,10 @@ def train_and_evaluate(
                 print(f"[retinanet] epoch {ep + 1:02d}/{epochs} loss={mean_l:.4f}")
 
         t0 = time.perf_counter()
-        raw_preds = model(tf.constant(x_val), training=False)
-        boxes_b, probs_b = decode_retinanet(raw_preds, priors, num_classes=num_classes)
+        raw_np = _predict_batched(model, x_val, batch_size=32)
+        boxes_b, probs_b = decode_retinanet(
+            [tf.constant(p) for p in raw_np], priors, num_classes=num_classes
+        )
         boxes_np, probs_np = boxes_b.numpy(), probs_b.numpy()
         pred_b_list, pred_s_list, pred_c_list = [], [], []
         for i in range(x_val.shape[0]):
@@ -129,21 +222,50 @@ def train_and_evaluate(
 
     elif algo == "fcos":
         model = getFCOSModel(
-            input_shape, num_classes, weights_decay=wd, backbone_weights=backbone_weights
+            input_shape,
+            num_classes,
+            weights_decay=wd,
+            backbone_weights=backbone_weights,
+            trainable_backbone=trainable_backbone,
+            backbone_alpha=backbone_alpha,
+            fpn_channels=fpn_channels,
         )
-        y_levels = encode_fcos_batch(gt_b_tr, gt_c_tr, input_size, strides=tuple(steps))
+        train_net, feats = _resolve_train_net(model)
+        scale_ranges = (
+            tuple(tuple(float(v) for v in r) for r in cfg["fcos_scale_ranges"])
+            if "fcos_scale_ranges" in cfg
+            else DEFAULT_SCALE_RANGES
+        )
+        y_levels = encode_fcos_batch(
+            gt_b_tr, gt_c_tr, input_size, strides=tuple(steps), scale_ranges=scale_ranges
+        )
 
-        @tf.function
-        def step_fn(xb, t0, t1, t2):
-            with tf.GradientTape() as tape:
-                preds = model(xb, training=True)
-                l_cls, l_giou, l_ctr = get_fcos_losses(
-                    [t0, t1, t2], preds, num_classes, input_size, strides=tuple(steps)
-                )
-                total = l_cls + 2.0 * l_giou + l_ctr
-            grads = tape.gradient(total, model.trainable_variables)
-            optimizer.apply_gradients(zip(grads, model.trainable_variables))
-            return total, l_cls, l_giou, l_ctr
+        if feats is not None:
+            @tf.function
+            def step_fn(c3, c4, c5, t0, t1, t2):
+                with tf.GradientTape() as tape:
+                    preds = train_net([c3, c4, c5], training=True)
+                    l_cls, l_giou, l_ctr = get_fcos_losses(
+                        [t0, t1, t2], preds, num_classes, input_size, strides=tuple(steps)
+                    )
+                    reg = tf.add_n(train_net.losses) if train_net.losses else tf.constant(0.0)
+                    total = l_cls + 2.0 * l_giou + l_ctr + reg
+                grads = tape.gradient(total, train_net.trainable_variables)
+                optimizer.apply_gradients(zip(grads, train_net.trainable_variables))
+                return total, l_cls, l_giou, l_ctr
+        else:
+            @tf.function
+            def step_fn(xb, t0, t1, t2):
+                with tf.GradientTape() as tape:
+                    preds = train_net(xb, training=True)
+                    l_cls, l_giou, l_ctr = get_fcos_losses(
+                        [t0, t1, t2], preds, num_classes, input_size, strides=tuple(steps)
+                    )
+                    reg = tf.add_n(train_net.losses) if train_net.losses else tf.constant(0.0)
+                    total = l_cls + 2.0 * l_giou + l_ctr + reg
+                grads = tape.gradient(total, train_net.trainable_variables)
+                optimizer.apply_gradients(zip(grads, train_net.trainable_variables))
+                return total, l_cls, l_giou, l_ctr
 
         loss_history = []
         for ep in range(epochs):
@@ -151,12 +273,22 @@ def train_and_evaluate(
             ep_losses = []
             for s in range(0, n_train, batch_size):
                 idx = order[s : s + batch_size]
-                tot, _, _, _ = step_fn(
-                    tf.constant(x_train[idx]),
-                    tf.constant(y_levels[0][idx]),
-                    tf.constant(y_levels[1][idx]),
-                    tf.constant(y_levels[2][idx]),
-                )
+                if feats is not None:
+                    tot, _, _, _ = step_fn(
+                        tf.constant(feats[0][idx]),
+                        tf.constant(feats[1][idx]),
+                        tf.constant(feats[2][idx]),
+                        tf.constant(y_levels[0][idx]),
+                        tf.constant(y_levels[1][idx]),
+                        tf.constant(y_levels[2][idx]),
+                    )
+                else:
+                    tot, _, _, _ = step_fn(
+                        tf.constant(x_train[idx]),
+                        tf.constant(y_levels[0][idx]),
+                        tf.constant(y_levels[1][idx]),
+                        tf.constant(y_levels[2][idx]),
+                    )
                 ep_losses.append(float(tot.numpy()))
             mean_l = float(np.mean(ep_losses))
             loss_history.append(round(mean_l, 4))
@@ -164,7 +296,7 @@ def train_and_evaluate(
                 print(f"[fcos] epoch {ep + 1:02d}/{epochs} loss={mean_l:.4f}")
 
         t0 = time.perf_counter()
-        raw_preds = [p.numpy() for p in model(tf.constant(x_val), training=False)]
+        raw_preds = _predict_batched(model, x_val, batch_size=32)
         pred_b_list, pred_s_list, pred_c_list = decode_fcos(
             raw_preds, input_size, num_classes, strides=tuple(steps), score_thresh=0.08, iou_thresh=0.45
         )
@@ -173,31 +305,59 @@ def train_and_evaluate(
 
     elif algo == "cornernet":
         model = getCornerNetModel(
-            input_shape, num_classes, weights_decay=wd, backbone_weights=backbone_weights
+            input_shape,
+            num_classes,
+            weights_decay=wd,
+            backbone_weights=backbone_weights,
+            trainable_backbone=trainable_backbone,
+            backbone_alpha=backbone_alpha,
+            fpn_channels=fpn_channels,
         )
-        max_obj = int(cfg.get("max_num_objects", 4))
+        train_net, feats = _resolve_train_net(model)
         cn_targets = encode_cornernet_batch(
             gt_b_tr, gt_c_tr, input_size, num_classes, stride=4, max_objects=max_obj
         )
 
-        @tf.function
-        def step_fn(xb, tl_hm, br_hm, tl_idx, br_idx, tl_off, br_off, obj_mask):
-            tgt = {
-                "tl_hm": tl_hm,
-                "br_hm": br_hm,
-                "tl_idx": tl_idx,
-                "br_idx": br_idx,
-                "tl_off": tl_off,
-                "br_off": br_off,
-                "obj_mask": obj_mask,
-            }
-            with tf.GradientTape() as tape:
-                tl_out, br_out = model(xb, training=True)
-                l_f, l_o, l_pull, l_push = get_cornernet_losses(tgt, tl_out, br_out, num_classes)
-                total = l_f + l_o + 0.1 * l_pull + 0.1 * l_push
-            grads = tape.gradient(total, model.trainable_variables)
-            optimizer.apply_gradients(zip(grads, model.trainable_variables))
-            return total, l_f, l_o, l_pull, l_push
+        if feats is not None:
+            @tf.function
+            def step_fn(c3, c4, c5, tl_hm, br_hm, tl_idx, br_idx, tl_off, br_off, obj_mask):
+                tgt = {
+                    "tl_hm": tl_hm,
+                    "br_hm": br_hm,
+                    "tl_idx": tl_idx,
+                    "br_idx": br_idx,
+                    "tl_off": tl_off,
+                    "br_off": br_off,
+                    "obj_mask": obj_mask,
+                }
+                with tf.GradientTape() as tape:
+                    tl_out, br_out = train_net([c3, c4, c5], training=True)
+                    l_f, l_o, l_pull, l_push = get_cornernet_losses(tgt, tl_out, br_out, num_classes)
+                    reg = tf.add_n(train_net.losses) if train_net.losses else tf.constant(0.0)
+                    total = l_f + l_o + 0.1 * l_pull + 0.1 * l_push + reg
+                grads = tape.gradient(total, train_net.trainable_variables)
+                optimizer.apply_gradients(zip(grads, train_net.trainable_variables))
+                return total, l_f, l_o, l_pull, l_push
+        else:
+            @tf.function
+            def step_fn(xb, tl_hm, br_hm, tl_idx, br_idx, tl_off, br_off, obj_mask):
+                tgt = {
+                    "tl_hm": tl_hm,
+                    "br_hm": br_hm,
+                    "tl_idx": tl_idx,
+                    "br_idx": br_idx,
+                    "tl_off": tl_off,
+                    "br_off": br_off,
+                    "obj_mask": obj_mask,
+                }
+                with tf.GradientTape() as tape:
+                    tl_out, br_out = train_net(xb, training=True)
+                    l_f, l_o, l_pull, l_push = get_cornernet_losses(tgt, tl_out, br_out, num_classes)
+                    reg = tf.add_n(train_net.losses) if train_net.losses else tf.constant(0.0)
+                    total = l_f + l_o + 0.1 * l_pull + 0.1 * l_push + reg
+                grads = tape.gradient(total, train_net.trainable_variables)
+                optimizer.apply_gradients(zip(grads, train_net.trainable_variables))
+                return total, l_f, l_o, l_pull, l_push
 
         loss_history = []
         for ep in range(epochs):
@@ -205,16 +365,30 @@ def train_and_evaluate(
             ep_losses = []
             for s in range(0, n_train, batch_size):
                 idx = order[s : s + batch_size]
-                tot, _, _, _, _ = step_fn(
-                    tf.constant(x_train[idx]),
-                    tf.constant(cn_targets["tl_hm"][idx]),
-                    tf.constant(cn_targets["br_hm"][idx]),
-                    tf.constant(cn_targets["tl_idx"][idx]),
-                    tf.constant(cn_targets["br_idx"][idx]),
-                    tf.constant(cn_targets["tl_off"][idx]),
-                    tf.constant(cn_targets["br_off"][idx]),
-                    tf.constant(cn_targets["obj_mask"][idx]),
-                )
+                if feats is not None:
+                    tot, _, _, _, _ = step_fn(
+                        tf.constant(feats[0][idx]),
+                        tf.constant(feats[1][idx]),
+                        tf.constant(feats[2][idx]),
+                        tf.constant(cn_targets["tl_hm"][idx]),
+                        tf.constant(cn_targets["br_hm"][idx]),
+                        tf.constant(cn_targets["tl_idx"][idx]),
+                        tf.constant(cn_targets["br_idx"][idx]),
+                        tf.constant(cn_targets["tl_off"][idx]),
+                        tf.constant(cn_targets["br_off"][idx]),
+                        tf.constant(cn_targets["obj_mask"][idx]),
+                    )
+                else:
+                    tot, _, _, _, _ = step_fn(
+                        tf.constant(x_train[idx]),
+                        tf.constant(cn_targets["tl_hm"][idx]),
+                        tf.constant(cn_targets["br_hm"][idx]),
+                        tf.constant(cn_targets["tl_idx"][idx]),
+                        tf.constant(cn_targets["br_idx"][idx]),
+                        tf.constant(cn_targets["tl_off"][idx]),
+                        tf.constant(cn_targets["br_off"][idx]),
+                        tf.constant(cn_targets["obj_mask"][idx]),
+                    )
                 ep_losses.append(float(tot.numpy()))
             mean_l = float(np.mean(ep_losses))
             loss_history.append(round(mean_l, 4))
@@ -222,9 +396,14 @@ def train_and_evaluate(
                 print(f"[cornernet] epoch {ep + 1:02d}/{epochs} loss={mean_l:.4f}")
 
         t0 = time.perf_counter()
-        tl_p, br_p = [t.numpy() for t in model(tf.constant(x_val), training=False)]
+        tl_p, br_p = _predict_batched(model, x_val, batch_size=32)
         pred_b_list, pred_s_list, pred_c_list = decode_cornernet(
-            tl_p, br_p, num_classes=num_classes, score_thresh=0.08, iou_thresh=0.45
+            tl_p,
+            br_p,
+            num_classes=num_classes,
+            top_k=max(12, max_obj + 4),
+            score_thresh=0.08,
+            iou_thresh=0.45,
         )
         infer_ms = ((time.perf_counter() - t0) * 1000.0) / float(x_val.shape[0])
         extras = {
@@ -262,12 +441,31 @@ def main(_argv):
     if isinstance(bw, str) and bw.lower() == "none":
         bw = None
 
-    train_data = generate_detection_split(
-        int(cfg.get("train_samples", 256)), image_size=input_size, max_objects=max_obj, seed=FLAGS.seed
-    )
-    val_data = generate_detection_split(
-        int(cfg.get("val_samples", 64)), image_size=input_size, max_objects=max_obj, seed=FLAGS.seed + 100
-    )
+    if cfg.get("dataset") == "voc2007":
+        classes = list(cfg.get("classes", ["person", "car", "dog"]))
+        train_data = load_voc2007_split(
+            split="train",
+            max_samples=int(cfg.get("train_samples", 1200)),
+            image_size=input_size,
+            classes=classes,
+            max_objects=max_obj,
+            seed=FLAGS.seed,
+        )
+        val_data = load_voc2007_split(
+            split="val",
+            max_samples=int(cfg.get("val_samples", 300)),
+            image_size=input_size,
+            classes=classes,
+            max_objects=max_obj,
+            seed=FLAGS.seed + 100,
+        )
+    else:
+        train_data = generate_detection_split(
+            int(cfg.get("train_samples", 256)), image_size=input_size, max_objects=max_obj, seed=FLAGS.seed
+        )
+        val_data = generate_detection_split(
+            int(cfg.get("val_samples", 64)), image_size=input_size, max_objects=max_obj, seed=FLAGS.seed + 100
+        )
 
     out = train_and_evaluate(
         algo=FLAGS.algo,

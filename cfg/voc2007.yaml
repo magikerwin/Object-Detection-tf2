@@ -1,0 +1,34 @@
+# Pascal VOC 2007 real-photo multi-class benchmark config
+dataset: voc2007
+classes: [person, car, dog]
+num_classes: 3
+input_shape: [160, 160, 3]
+
+backbone_weights: imagenet
+backbone_alpha: 1.0
+fpn_channels: 96
+max_num_objects: 16
+
+train_samples: 1200
+val_samples: 300
+augment_hflip: true
+
+batch_size: 16
+epochs: 28
+learning_rate: 0.0015
+lr_schedule: cosine
+weights_decay: 0.0001
+
+steps: [8, 16, 32]
+# 18 multi-aspect (1:1, 1:2, 2:1) anchors partitioned by area across P3/8, P4/16, P5/32
+anchor_sizes: [
+  [20, 20], [14, 28], [28, 14],
+  [32, 32], [23, 45], [45, 23],
+  [48, 48], [34, 68], [68, 34],
+  [72, 72], [51, 102], [102, 51],
+  [96, 96], [68, 136], [136, 68],
+  [128, 128], [96, 152], [152, 96]
+]
+match_thresh: 0.45
+ignore_thresh: 0.30
+fcos_scale_ranges: [[0.0, 0.16], [0.16, 0.34], [0.34, 2.0]]
