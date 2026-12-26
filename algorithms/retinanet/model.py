@@ -1,13 +1,33 @@
-from algorithms.common.networks import *
+"""RetinaNet single-stage anchor-based detector on shared MobileNetV2 + FPN."""
 
-def getRetinaNetModel(input_shape, num_anchors, num_classes, weights_decay, training=False, iou_th=.4, score_th=.02, name='FCOSModel'):
-    """FCOS detector"""
-    
-    extractor = getFeatureExtractor(input_shape) # MobileNetV2
-    
-    # define model
-    outputs = inputs = tf.keras.Input(input_shape, name='input_tensor')
-    outputs = extractor(outputs)
-    outputs = FPN(inputs=outputs, wd=weights_decay)
-    outputs = [OutputHead(out, num_anchors, num_classes, 0.01) for idx, out in enumerate(outputs)]
-    return tf.keras.Model(inputs, outputs=outputs, name=name)
+from __future__ import annotations
+
+from tensorflow import keras
+
+from algorithms.common.networks import FPN, OutputHead, getFeatureExtractor
+
+
+def getRetinaNetModel(
+    input_shape: tuple[int, int, int],
+    num_anchors: int,
+    num_classes: int,
+    weights_decay: float = 1e-4,
+    backbone_weights: str | None = "imagenet",
+    trainable_backbone: bool = False,
+    name: str = "RetinaNetModel",
+) -> keras.Model:
+    """Build RetinaNet sharing the MobileNetV2 + FPN backbone with FCOS and CornerNet."""
+    extractor = getFeatureExtractor(
+        input_shape=input_shape,
+        backbone_weights=backbone_weights,
+        trainable_backbone=trainable_backbone,
+    )
+
+    inputs = keras.Input(shape=input_shape, name="input_tensor")
+    features = extractor(inputs)
+    pyramid = FPN(inputs=features, wd=weights_decay)
+    outputs = [
+        OutputHead(level, num_anchors=num_anchors, num_classes=num_classes, wd=weights_decay)
+        for level in pyramid
+    ]
+    return keras.Model(inputs=inputs, outputs=outputs, name=name)
