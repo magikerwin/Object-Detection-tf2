@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "tensorflow-cpu>=2.16" "numpy>=1.26" "pyyaml>=6.0" "matplotlib>=3.8" "pillow>=10.0" "rich>=13.0" "absl-py>=2.0" "pytest>=8.0"
+          pip install --no-deps -e .
+
+      - name: Run pytest suite
+        run: pytest -v
+
+      - name: Smoke-test 3-detector shared-backbone benchmark CLI
+        run: python -m tools.benchmark --train-samples 64 --test-samples 24 --epochs 2 --backbone-weights none
+
+      - name: Check READMEs have zero raw LaTeX delimiters
+        run: |
+          if grep -rnE '\$|\\' README.md algorithms/retinanet/README.md algorithms/fcos/README.md algorithms/cornernet/README.md; then
+            echo "ERROR: Raw '$' or '\\' found in README markdown (breaks GitHub Mobile rendering)."
+            exit 1
+          fi
+          echo "OK: Zero raw LaTeX delimiters in READMEs."
