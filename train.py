@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
+import pickle
 import time
 
 from absl import app, flags, logging
@@ -32,6 +34,45 @@ flags.DEFINE_enum("algo", "retinanet", ["retinanet", "fcos", "cornernet"], "Dete
 flags.DEFINE_integer("epochs", None, "Optional override for training epochs.")
 flags.DEFINE_string("backbone_weights", None, "Override backbone weights ('imagenet' or 'none').")
 flags.DEFINE_integer("seed", 42, "Random seed.")
+
+
+def _load_epoch_ckpt(
+    ckpt_path: Path | None, train_net: keras.Model, optimizer: keras.optimizers.Optimizer
+) -> tuple[int, list[float]]:
+    if ckpt_path is None or not ckpt_path.is_file():
+        return 0, []
+    with ckpt_path.open("rb") as f:
+        ckpt = pickle.load(f)
+    train_net.set_weights(ckpt["weights"])
+    if ckpt.get("opt_vars"):
+        optimizer.build(train_net.trainable_variables)
+        if len(optimizer.variables) == len(ckpt["opt_vars"]):
+            for var, arr in zip(optimizer.variables, ckpt["opt_vars"]):
+                var.assign(arr)
+    print(f"  Resuming from {ckpt_path.name} at epoch {int(ckpt['completed_epoch']) + 1}", flush=True)
+    return int(ckpt["completed_epoch"]), list(ckpt["loss_history"])
+
+
+def _save_epoch_ckpt(
+    ckpt_path: Path | None,
+    completed_epoch: int,
+    loss_history: list[float],
+    train_net: keras.Model,
+    optimizer: keras.optimizers.Optimizer,
+) -> None:
+    if ckpt_path is None:
+        return
+    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = ckpt_path.with_suffix(".tmp")
+    payload = {
+        "completed_epoch": int(completed_epoch),
+        "loss_history": list(loss_history),
+        "weights": train_net.get_weights(),
+        "opt_vars": [v.numpy() for v in optimizer.variables],
+    }
+    with tmp_path.open("wb") as f:
+        pickle.dump(payload, f)
+    tmp_path.replace(ckpt_path)
 
 
 def _normalize_gt_boxes(gt_boxes_list: list[np.ndarray], input_size: tuple[int, int]) -> list[np.ndarray]:
@@ -93,11 +134,13 @@ def train_and_evaluate(
     backbone_weights: str | None = "imagenet",
     seed: int = 42,
     precomputed_train_feats: list[np.ndarray] | None = None,
+    epoch_ckpt_path: str | Path | None = None,
     verbose: bool = True,
 ) -> dict:
     """Train one detector and return metrics, timings, loss curves, and sample predictions."""
     keras.utils.set_random_seed(seed)
     np.random.seed(seed)
+    ckpt_path = Path(epoch_ckpt_path) if epoch_ckpt_path is not None else None
 
     input_shape = tuple(int(v) for v in cfg["input_shape"])
     input_size = (input_shape[0], input_shape[1])
@@ -131,6 +174,7 @@ def train_and_evaluate(
         lr_opt = lr
     optimizer = keras.optimizers.Adam(learning_rate=lr_opt, clipnorm=5.0)
     rng = np.random.default_rng(seed)
+    epoch_orders = [rng.permutation(n_train) for _ in range(epochs)]
 
     def _resolve_train_net(full_model: keras.Model):
         feats = precomputed_train_feats
@@ -182,9 +226,9 @@ def train_and_evaluate(
                 optimizer.apply_gradients(zip(grads, train_net.trainable_variables))
                 return total, l_loc, l_cls
 
-        loss_history = []
-        for ep in range(epochs):
-            order = rng.permutation(n_train)
+        start_ep, loss_history = _load_epoch_ckpt(ckpt_path, train_net, optimizer)
+        for ep in range(start_ep, epochs):
+            order = epoch_orders[ep]
             ep_losses = []
             for s in range(0, n_train, batch_size):
                 idx = order[s : s + batch_size]
@@ -201,7 +245,9 @@ def train_and_evaluate(
             mean_l = float(np.mean(ep_losses))
             loss_history.append(round(mean_l, 4))
             if verbose:
-                print(f"[retinanet] epoch {ep + 1:02d}/{epochs} loss={mean_l:.4f}")
+                print(f"[retinanet] epoch {ep + 1:02d}/{epochs} loss={mean_l:.4f}", flush=True)
+            if (ep + 1) % 3 == 0 or (ep + 1) == epochs:
+                _save_epoch_ckpt(ckpt_path, ep + 1, loss_history, train_net, optimizer)
 
         t0 = time.perf_counter()
         raw_np = _predict_batched(model, x_val, batch_size=32)
@@ -267,9 +313,9 @@ def train_and_evaluate(
                 optimizer.apply_gradients(zip(grads, train_net.trainable_variables))
                 return total, l_cls, l_giou, l_ctr
 
-        loss_history = []
-        for ep in range(epochs):
-            order = rng.permutation(n_train)
+        start_ep, loss_history = _load_epoch_ckpt(ckpt_path, train_net, optimizer)
+        for ep in range(start_ep, epochs):
+            order = epoch_orders[ep]
             ep_losses = []
             for s in range(0, n_train, batch_size):
                 idx = order[s : s + batch_size]
@@ -293,7 +339,9 @@ def train_and_evaluate(
             mean_l = float(np.mean(ep_losses))
             loss_history.append(round(mean_l, 4))
             if verbose:
-                print(f"[fcos] epoch {ep + 1:02d}/{epochs} loss={mean_l:.4f}")
+                print(f"[fcos] epoch {ep + 1:02d}/{epochs} loss={mean_l:.4f}", flush=True)
+            if (ep + 1) % 3 == 0 or (ep + 1) == epochs:
+                _save_epoch_ckpt(ckpt_path, ep + 1, loss_history, train_net, optimizer)
 
         t0 = time.perf_counter()
         raw_preds = _predict_batched(model, x_val, batch_size=32)
@@ -359,9 +407,9 @@ def train_and_evaluate(
                 optimizer.apply_gradients(zip(grads, train_net.trainable_variables))
                 return total, l_f, l_o, l_pull, l_push
 
-        loss_history = []
-        for ep in range(epochs):
-            order = rng.permutation(n_train)
+        start_ep, loss_history = _load_epoch_ckpt(ckpt_path, train_net, optimizer)
+        for ep in range(start_ep, epochs):
+            order = epoch_orders[ep]
             ep_losses = []
             for s in range(0, n_train, batch_size):
                 idx = order[s : s + batch_size]
@@ -393,7 +441,9 @@ def train_and_evaluate(
             mean_l = float(np.mean(ep_losses))
             loss_history.append(round(mean_l, 4))
             if verbose:
-                print(f"[cornernet] epoch {ep + 1:02d}/{epochs} loss={mean_l:.4f}")
+                print(f"[cornernet] epoch {ep + 1:02d}/{epochs} loss={mean_l:.4f}", flush=True)
+            if (ep + 1) % 3 == 0 or (ep + 1) == epochs:
+                _save_epoch_ckpt(ckpt_path, ep + 1, loss_history, train_net, optimizer)
 
         t0 = time.perf_counter()
         tl_p, br_p = _predict_batched(model, x_val, batch_size=32)

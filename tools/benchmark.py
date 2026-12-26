@@ -260,6 +260,11 @@ def run_benchmark(
         ("cornernet", "CornerNet-Lite (Paired Keypoints)"),
     ):
         res_cache = cache_dir / f"res_{cache_key}_{algo}.pkl" if cache_dir is not None else None
+        ckpt_file = (
+            cache_dir / f"ckpt_{cache_key}_{algo}.pkl"
+            if (cache_dir is not None and not refresh_cache)
+            else None
+        )
         if res_cache is not None and res_cache.is_file() and not refresh_cache:
             print(f"  Loading cached result for {algo} from {res_cache.name}", flush=True)
             with res_cache.open("rb") as f:
@@ -274,6 +279,7 @@ def run_benchmark(
                 backbone_weights=backbone_weights,
                 seed=seed,
                 precomputed_train_feats=shared_feats,
+                epoch_ckpt_path=ckpt_file,
                 verbose=True,
             )
             if res_cache is not None:
