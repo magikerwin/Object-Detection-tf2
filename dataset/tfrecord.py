@@ -52,37 +52,49 @@ def _parse_tfrecord(img_dims, max_num_objects, encode_func):
 
     def parse_tfrecord(tfrecord):
         feature = {
-            'image/name':   tf.io.FixedLenFeature([], tf.string),
-            'image/encode': tf.io.FixedLenFeature([], tf.string),
-            'label/bboxes': tf.io.FixedLenFeature([], tf.string),
+            'image/name':    tf.io.FixedLenFeature([], tf.string),
+            'image/encode':  tf.io.FixedLenFeature([], tf.string),
+            'label/bboxes':  tf.io.FixedLenFeature([], tf.string),
+            'label/classes': tf.io.FixedLenFeature([], tf.string, default_value=b''),
         }
         example = tf.io.parse_single_example(tfrecord, feature)
         img = tf.image.decode_jpeg(example['image/encode'], channels=3)
+        img = tf.cast(img, tf.float32) / 255.0
         bboxes = tf.io.decode_raw(example['label/bboxes'], tf.float32)
         bboxes = tf.reshape(bboxes, [-1, 4])
+
+        raw_cls = example['label/classes']
+        n_boxes = tf.shape(bboxes)[0]
+        classes = tf.cond(
+            tf.strings.length(raw_cls) > 0,
+            lambda: tf.io.decode_raw(raw_cls, tf.int32),
+            lambda: tf.zeros([n_boxes], dtype=tf.int32),
+        )
+
         img, bboxes = preprocess(img, bboxes, img_dims)
 
-        # only consider a limited number of objects
-        bboxes = tf.pad(bboxes, [[0, max_num_objects], [0, 0]], "CONSTANT", constant_values=-1)[:max_num_objects, :]
-        
-        # encoding
-        labels = encode_func(bboxes)
-        
-        return img, bboxes, labels
+        # Pad boxes and classes consistently with -1 so downstream encoders mask dummies.
+        bboxes = tf.pad(bboxes, [[0, max_num_objects], [0, 0]], "CONSTANT", constant_values=-1.0)[:max_num_objects, :]
+        classes = tf.pad(classes, [[0, max_num_objects]], "CONSTANT", constant_values=-1)[:max_num_objects]
+
+        labels = encode_func(bboxes, classes)
+        return img, bboxes, classes, labels
     return parse_tfrecord
 
-def load_tfrecord_dataset(path_tfrecord, img_dims, batch_size, 
-                          shuffle, buffer_size, max_num_objects, encode_func):
+def load_tfrecord_dataset(path_tfrecord, img_dims, batch_size,
+                          shuffle, buffer_size, max_num_objects, encode_func,
+                          repeat=True):
     """load dataset from tfrecord"""
     raw_dataset = tf.data.TFRecordDataset(path_tfrecord)
-    raw_dataset = raw_dataset.repeat()
+    if repeat:
+        raw_dataset = raw_dataset.repeat()
     if shuffle:
         raw_dataset = raw_dataset.shuffle(buffer_size=buffer_size)
 
     parser = _parse_tfrecord(img_dims, max_num_objects, encode_func)
 
-    dataset = raw_dataset.map(parser, num_parallel_calls=tf.data.experimental.AUTOTUNE)
-    dataset = dataset.batch(batch_size, drop_remainder=True)
-    dataset = dataset.prefetch(buffer_size=tf.data.experimental.AUTOTUNE)
+    dataset = raw_dataset.map(parser, num_parallel_calls=tf.data.AUTOTUNE)
+    dataset = dataset.batch(batch_size, drop_remainder=repeat)
+    dataset = dataset.prefetch(buffer_size=tf.data.AUTOTUNE)
 
     return dataset
