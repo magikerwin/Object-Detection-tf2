@@ -1,7 +1,29 @@
-# FCOS-tf2
+# FCOS (Anchor-Free Per-Pixel Detector)
 
-FCOS implemented in Tensorflow 2.0+. This is an unofficial implementation.
+Unofficial TensorFlow 2.16+ / Keras 3 implementation of [Tian et al. (ICCV 2019), "FCOS: Fully Convolutional One-Stage Object Detection"](https://arxiv.org/abs/1904.01355), sharing the exact same `MobileNetV2(alpha=0.35)` + `FPN` backbone (`P3/8`, `P4/16`, `P5/32`) as RetinaNet.
 
-Original Paper: ["FCOS: Fully Convolutional One-Stage Object Detection"](https://arxiv.org/abs/1904.01355)
+## Key Mechanism
 
-coming soon...
+Eliminates anchor box tuning and IoU threshold heuristics by directly regressing normalized distances `(l, t, r, b)` from every foreground pixel center `(cx, cy)` to the bounding-box edges:
+
+```text
+1. Distance regression (softplus with per-level LearnableScale)
+   x_min = cx - l,  y_min = cy - t,  x_max = cx + r,  y_max = cy + b
+
+2. Center-ness target (suppresses low-quality off-center detections)
+   centerness = sqrt( (min(l, r) / max(l, r)) · (min(t, b) / max(t, b)) )
+
+3. Combined loss
+   L = L_focal / max(N_pos, 1) + 2.0 · (∑ centerness · (1 - GIoU)) / max(∑ centerness, 1) + L_bce_ctr / max(N_pos, 1)
+
+4. Inference score
+   score = sqrt(p_cls · centerness_pred)
+```
+
+Overlapping boxes at the same pyramid cell are resolved by **minimum box area**; object scales route across FPN levels (`P3 <= 0.22`, `P4 ∈ (0.22, 0.45]`, `P5 > 0.45`).
+
+## Run
+
+```bash
+python train.py --cfg_path ./cfg/toy.yaml --algo fcos --epochs 20
+```
