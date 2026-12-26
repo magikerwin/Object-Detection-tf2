@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #FFFFFF; color: #111111;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    padding: 26px 32px 24px; width: 980px; height: 340px; overflow: hidden;
+    font-variant-numeric: tabular-nums;
+  }
+  h1 { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 16px; }
+  .cols { display: flex; gap: 38px; align-items: flex-start; }
+  .left { width: 476px; }
+  .right { width: 400px; border-left: 1px solid #D8DCE0; padding-left: 28px; }
+  .subhead { font-size: 12.5px; font-weight: 600; margin-bottom: 6px; }
+  .legend { display: flex; gap: 14px; font-size: 10.8px; color: #575B5F; margin-bottom: 4px; }
+  .legend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; margin-right: 4px; vertical-align: -1px; }
+  .foot { margin-top: 12px; font-size: 10.8px; color: #575B5F; line-height: 1.4; }
+</style></head>
+<body>
+  <h1>Shared-backbone accuracy, latency, and convergence (640 train / 160 val, 20 epochs)</h1>
+  <div class="cols">
+    <div class="left">
+      <div class="subhead">Held-out validation mAP (top: mAP@50, bottom: mAP@50:95)</div>
+      <svg width="470" height="205" viewBox="0 0 470 205">
+        
+        <text x="0" y="34" font-size="12" font-weight="700" fill="#111111">RetinaNet</text>
+        <text x="0" y="48" font-size="10" fill="#575B5F">754K params · 32.7 ms/img</text>
+        <rect x="132" y="24" width="280" height="11" rx="2" fill="#F1F5F9"/>
+        <rect x="132" y="24" width="273.9" height="11" rx="2" fill="#9a5b00"/>
+        <text x="418" y="33.5" font-size="11" font-weight="700" fill="#9a5b00">97.8%</text>
+        <rect x="132" y="38" width="280" height="10" rx="2" fill="#F1F5F9"/>
+        <rect x="132" y="38" width="187.2" height="10" rx="2" fill="#9a5b00" fill-opacity="0.45"/>
+        <text x="418" y="47" font-size="10.5" fill="#575B5F">66.9%</text>
+        <text x="0" y="92" font-size="12" font-weight="700" fill="#111111">FCOS</text>
+        <text x="0" y="106" font-size="10" fill="#575B5F">754K params · 32.4 ms/img</text>
+        <rect x="132" y="82" width="280" height="11" rx="2" fill="#F1F5F9"/>
+        <rect x="132" y="82" width="274.8" height="11" rx="2" fill="#0369a1"/>
+        <text x="418" y="91.5" font-size="11" font-weight="700" fill="#0369a1">98.1%</text>
+        <rect x="132" y="96" width="280" height="10" rx="2" fill="#F1F5F9"/>
+        <rect x="132" y="96" width="208.7" height="10" rx="2" fill="#0369a1" fill-opacity="0.45"/>
+        <text x="418" y="105" font-size="10.5" fill="#575B5F">74.5%</text>
+        <text x="0" y="150" font-size="12" font-weight="700" fill="#111111">CornerNet-Lite</text>
+        <text x="0" y="164" font-size="10" fill="#575B5F">797K params · 34.3 ms/img</text>
+        <rect x="132" y="140" width="280" height="11" rx="2" fill="#F1F5F9"/>
+        <rect x="132" y="140" width="218.8" height="11" rx="2" fill="#0b7a75"/>
+        <text x="418" y="149.5" font-size="11" font-weight="700" fill="#0b7a75">78.1%</text>
+        <rect x="132" y="154" width="280" height="10" rx="2" fill="#F1F5F9"/>
+        <rect x="132" y="154" width="183.9" height="10" rx="2" fill="#0b7a75" fill-opacity="0.45"/>
+        <text x="418" y="163" font-size="10.5" fill="#575B5F">65.7%</text>
+      </svg>
+      <div class="foot">Every detector uses frozen ImageNet <strong>MobileNetV2(α=0.35)</strong> + <strong>FPN(64)</strong> with identical training splits and Adam (0.002).</div>
+    </div>
+    <div class="right">
+      <div class="subhead">Normalized training loss (loss / epoch 1)</div>
+      <div class="legend">
+        <span><i style="background:#9a5b00"></i>RetinaNet</span>
+        <span><i style="background:#0369a1"></i>FCOS</span>
+        <span><i style="background:#0b7a75"></i>CornerNet-Lite</span>
+      </div>
+      <svg width="390" height="195" viewBox="0 0 390 195">
+        <line x1="36" y1="169.0" x2="378" y2="169.0" stroke="#E5E7EB" stroke-width="1"/><text x="30" y="172.5" font-size="9.5" fill="#575B5F" text-anchor="end">0.00</text><line x1="36" y1="130.8" x2="378" y2="130.8" stroke="#E5E7EB" stroke-width="1"/><text x="30" y="134.2" font-size="9.5" fill="#575B5F" text-anchor="end">0.25</text><line x1="36" y1="92.5" x2="378" y2="92.5" stroke="#E5E7EB" stroke-width="1"/><text x="30" y="96.0" font-size="9.5" fill="#575B5F" text-anchor="end">0.50</text><line x1="36" y1="54.2" x2="378" y2="54.2" stroke="#E5E7EB" stroke-width="1"/><text x="30" y="57.8" font-size="9.5" fill="#575B5F" text-anchor="end">0.75</text><line x1="36" y1="16.0" x2="378" y2="16.0" stroke="#E5E7EB" stroke-width="1"/><text x="30" y="19.5" font-size="9.5" fill="#575B5F" text-anchor="end">1.00</text>
+        <text x="36" y="189" font-size="9.5" fill="#575B5F">Epoch 1</text>
+        <text x="378" y="189" font-size="9.5" fill="#575B5F" text-anchor="end">Epoch 20</text>
+        <polyline points="36.0,16.0 54.0,123.6 72.0,138.3 90.0,146.2 108.0,150.3 126.0,154.0 144.0,156.5 162.0,158.9 180.0,158.3 198.0,160.3 216.0,162.5 234.0,162.5 252.0,163.3 270.0,163.7 288.0,164.7 306.0,165.2 324.0,165.3 342.0,165.0 360.0,165.3 378.0,165.8" fill="none" stroke="#9a5b00" stroke-width="2.2" stroke-linejoin="round"/><circle cx="378.0" cy="165.8" r="3.2" fill="#9a5b00"/><polyline points="36.0,16.0 54.0,72.4 72.0,82.6 90.0,89.2 108.0,92.7 126.0,94.8 144.0,95.8 162.0,98.7 180.0,98.6 198.0,100.8 216.0,102.5 234.0,103.4 252.0,104.5 270.0,104.8 288.0,106.7 306.0,107.1 324.0,107.6 342.0,107.5 360.0,107.7 378.0,108.4" fill="none" stroke="#0369a1" stroke-width="2.2" stroke-linejoin="round"/><circle cx="378.0" cy="108.4" r="3.2" fill="#0369a1"/><polyline points="36.0,16.0 54.0,123.7 72.0,138.7 90.0,147.6 108.0,151.6 126.0,156.3 144.0,158.0 162.0,159.9 180.0,161.4 198.0,162.8 216.0,163.8 234.0,164.8 252.0,165.6 270.0,166.2 288.0,166.7 306.0,167.0 324.0,167.3 342.0,167.5 360.0,167.7 378.0,167.7" fill="none" stroke="#0b7a75" stroke-width="2.2" stroke-linejoin="round"/><circle cx="378.0" cy="167.7" r="3.2" fill="#0b7a75"/>
+      </svg>
+    </div>
+  </div>
+</body></html>
