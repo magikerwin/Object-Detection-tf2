@@ -3,9 +3,9 @@ from absl import logging
 from dataset.tfrecord import load_tfrecord_dataset
 
 def load_yaml(yaml_path):
-    """load yaml file"""
-    with open(yaml_path, 'r') as f:
-        loaded = yaml.load(f, Loader=yaml.Loader)
+    """load yaml file safely"""
+    with open(yaml_path, 'r', encoding='utf-8') as f:
+        loaded = yaml.safe_load(f)
     return loaded
 
 def load_dataset(cfg, encode_func, shuffle=True):
