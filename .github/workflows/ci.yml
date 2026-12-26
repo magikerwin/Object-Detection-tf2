@@ -26,7 +26,7 @@ jobs:
         run: pytest -v
 
       - name: Smoke-test 3-detector shared-backbone benchmark CLI
-        run: python -m tools.benchmark --train-samples 64 --test-samples 24 --epochs 2 --backbone-weights none
+        run: python -m tools.benchmark --dataset synthetic --train-samples 64 --test-samples 24 --epochs 2 --backbone-weights none
 
       - name: Check READMEs have zero raw LaTeX delimiters
         run: |
