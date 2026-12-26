@@ -1,6 +1,7 @@
-tensorflow>=2.0
-numpy
-pyyaml
-opencv-python
-pandas
-rich
+tensorflow>=2.16
+numpy>=1.26
+pyyaml>=6.0
+matplotlib>=3.8
+pillow>=10.0
+rich>=13.0
+absl-py>=2.0
