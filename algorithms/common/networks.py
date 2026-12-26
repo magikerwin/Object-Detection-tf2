@@ -56,9 +56,10 @@ def getFeatureExtractor(
     input_shape: tuple[int, int, int],
     backbone_weights: str | None = "imagenet",
     trainable_backbone: bool = False,
+    backbone_alpha: float = 0.35,
     name: str = "extractor",
 ) -> keras.Model:
-    """Build MobileNetV2(alpha=0.35) multi-scale extractor outputting (P3, P4, P5).
+    """Build MobileNetV2 multi-scale extractor outputting (P3, P4, P5).
 
     Expects float32 inputs in [0, 1] and rescales them internally to [-1, 1].
     Extracts pyramid stages by canonical layer names (strides 8, 16, 32) instead
@@ -70,7 +71,7 @@ def getFeatureExtractor(
 
     base = keras.applications.MobileNetV2(
         input_tensor=scaled,
-        alpha=0.35,
+        alpha=float(backbone_alpha),
         include_top=False,
         weights=backbone_weights,
     )
@@ -106,10 +107,10 @@ def FPN(inputs, wd: float = 1e-4, out_channels: int = 64):
     return p3, p4, p5
 
 
-def BBoxHead(x, num_anchors: int, wd: float = 1e-4):
+def BBoxHead(x, num_anchors: int, wd: float = 1e-4, head_channels: int = 32):
     """Anchor-based box delta regression head."""
-    out = ConvBlock(x=x, f=32, k=3, s=1, wd=wd)
-    out = ConvBlock(x=out, f=32, k=3, s=1, wd=wd)
+    out = ConvBlock(x=x, f=head_channels, k=3, s=1, wd=wd)
+    out = ConvBlock(x=out, f=head_channels, k=3, s=1, wd=wd)
     return layers.Conv2D(
         filters=num_anchors * 4,
         kernel_size=1,
@@ -118,10 +119,17 @@ def BBoxHead(x, num_anchors: int, wd: float = 1e-4):
     )(out)
 
 
-def ClassHead(x, num_anchors: int, num_classes: int, wd: float = 1e-4, prior_prob: float = 0.01):
+def ClassHead(
+    x,
+    num_anchors: int,
+    num_classes: int,
+    wd: float = 1e-4,
+    prior_prob: float = 0.01,
+    head_channels: int = 32,
+):
     """Anchor-based focal-loss classification head initialized at foreground prior pi."""
-    out = ConvBlock(x=x, f=32, k=3, s=1, wd=wd)
-    out = ConvBlock(x=out, f=32, k=3, s=1, wd=wd)
+    out = ConvBlock(x=x, f=head_channels, k=3, s=1, wd=wd)
+    out = ConvBlock(x=out, f=head_channels, k=3, s=1, wd=wd)
     return layers.Conv2D(
         filters=num_anchors * num_classes,
         kernel_size=1,
@@ -132,11 +140,11 @@ def ClassHead(x, num_anchors: int, num_classes: int, wd: float = 1e-4, prior_pro
     )(out)
 
 
-def OutputHead(x, num_anchors: int, num_classes: int, wd: float = 1e-4):
+def OutputHead(x, num_anchors: int, num_classes: int, wd: float = 1e-4, head_channels: int = 32):
     """Combined per-level classification and box head shaped (B, H, W, A, C + 4)."""
     _, h, w, _ = x.shape
-    class_pred = ClassHead(x, num_anchors, num_classes, wd)
-    bbox_pred = BBoxHead(x, num_anchors, wd)
+    class_pred = ClassHead(x, num_anchors, num_classes, wd, head_channels=head_channels)
+    bbox_pred = BBoxHead(x, num_anchors, wd, head_channels=head_channels)
 
     class_pred = layers.Reshape((int(h), int(w), num_anchors, num_classes))(class_pred)
     bbox_pred = layers.Reshape((int(h), int(w), num_anchors, 4))(bbox_pred)

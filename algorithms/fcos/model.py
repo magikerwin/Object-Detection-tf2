@@ -36,10 +36,10 @@ class LearnableScale(layers.Layer):
         return cfg
 
 
-def _fcos_head(x, num_classes: int, wd: float, level_idx: int):
+def _fcos_head(x, num_classes: int, wd: float, level_idx: int, head_channels: int = 32):
     """Per-level FCOS head outputting (B, H, W, C + 4 + 1): [cls, l, t, r, b, centerness]."""
-    cls_tower = ConvBlock(x, f=32, k=3, s=1, wd=wd)
-    cls_tower = ConvBlock(cls_tower, f=32, k=3, s=1, wd=wd)
+    cls_tower = ConvBlock(x, f=head_channels, k=3, s=1, wd=wd)
+    cls_tower = ConvBlock(cls_tower, f=head_channels, k=3, s=1, wd=wd)
     cls_pred = layers.Conv2D(
         filters=num_classes,
         kernel_size=1,
@@ -50,8 +50,8 @@ def _fcos_head(x, num_classes: int, wd: float, level_idx: int):
         name=f"fcos_cls_p{level_idx + 3}",
     )(cls_tower)
 
-    reg_tower = ConvBlock(x, f=32, k=3, s=1, wd=wd)
-    reg_tower = ConvBlock(reg_tower, f=32, k=3, s=1, wd=wd)
+    reg_tower = ConvBlock(x, f=head_channels, k=3, s=1, wd=wd)
+    reg_tower = ConvBlock(reg_tower, f=head_channels, k=3, s=1, wd=wd)
     ltrb_raw = layers.Conv2D(
         filters=4,
         kernel_size=1,
@@ -84,6 +84,8 @@ def getFCOSModel(
     weights_decay: float = 1e-4,
     backbone_weights: str | None = "imagenet",
     trainable_backbone: bool = False,
+    backbone_alpha: float = 0.35,
+    fpn_channels: int = 64,
     name: str = "FCOSModel",
 ) -> keras.Model:
     """Build anchor-free FCOS detector on the shared MobileNetV2 + FPN backbone."""
@@ -91,12 +93,23 @@ def getFCOSModel(
         input_shape=input_shape,
         backbone_weights=backbone_weights,
         trainable_backbone=trainable_backbone,
+        backbone_alpha=backbone_alpha,
     )
 
-    inputs = keras.Input(shape=input_shape, name="input_tensor")
-    pyramid = FPN(inputs=extractor(inputs), wd=weights_decay)
+    head_ch = max(32, int(fpn_channels) // 2)
+    feat_inputs = [
+        keras.Input(shape=tuple(int(d) for d in t.shape[1:]), name=f"fcos_c{i + 3}")
+        for i, t in enumerate(extractor.outputs)
+    ]
+    pyramid = FPN(inputs=feat_inputs, wd=weights_decay, out_channels=int(fpn_channels))
     outputs = [
-        _fcos_head(level, num_classes=num_classes, wd=weights_decay, level_idx=idx)
+        _fcos_head(level, num_classes=num_classes, wd=weights_decay, level_idx=idx, head_channels=head_ch)
         for idx, level in enumerate(pyramid)
     ]
-    return keras.Model(inputs=inputs, outputs=outputs, name=name)
+    head_model = keras.Model(inputs=feat_inputs, outputs=outputs, name=f"{name}_head")
+
+    inputs = keras.Input(shape=input_shape, name="input_tensor")
+    full_model = keras.Model(inputs=inputs, outputs=head_model(extractor(inputs)), name=name)
+    full_model.extractor = extractor
+    full_model.head_model = head_model
+    return full_model
