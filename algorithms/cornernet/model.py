@@ -101,13 +101,21 @@ class BottomRightCornerPool(layers.Layer):
         return _cummax_left(bot_feat) + _cummax_up(right_feat)
 
 
-def _corner_branch(x, pool_layer, num_classes: int, wd: float, prefix: str):
+def _corner_branch(
+    x,
+    pool_layer,
+    num_classes: int,
+    wd: float,
+    prefix: str,
+    branch_channels: int = 48,
+    fused_channels: int = 64,
+):
     """Predict corner heatmap (C), sub-pixel offset (2), and 1-D associative embedding (1)."""
-    b1 = ConvBlock(x, f=48, k=3, s=1, wd=wd)
-    b2 = ConvBlock(x, f=48, k=3, s=1, wd=wd)
+    b1 = ConvBlock(x, f=branch_channels, k=3, s=1, wd=wd)
+    b2 = ConvBlock(x, f=branch_channels, k=3, s=1, wd=wd)
     pooled = pool_layer([b1, b2])
-    skip = ConvBlock(x, f=48, k=1, s=1, wd=wd)
-    fused = ConvBlock(layers.Add()([pooled, skip]), f=64, k=3, s=1, wd=wd)
+    skip = ConvBlock(x, f=branch_channels, k=1, s=1, wd=wd)
+    fused = ConvBlock(layers.Add()([pooled, skip]), f=fused_channels, k=3, s=1, wd=wd)
 
     hm = layers.Conv2D(
         filters=num_classes,
@@ -141,6 +149,8 @@ def getCornerNetModel(
     weights_decay: float = 1e-4,
     backbone_weights: str | None = "imagenet",
     trainable_backbone: bool = False,
+    backbone_alpha: float = 0.35,
+    fpn_channels: int = 64,
     name: str = "CornerNetLiteModel",
 ) -> keras.Model:
     """Build CornerNet-Lite on the shared MobileNetV2 + FPN backbone upsampled to stride 4."""
@@ -148,19 +158,43 @@ def getCornerNetModel(
         input_shape=input_shape,
         backbone_weights=backbone_weights,
         trainable_backbone=trainable_backbone,
+        backbone_alpha=backbone_alpha,
     )
 
-    inputs = keras.Input(shape=input_shape, name="input_tensor")
-    p3, _p4, _p5 = FPN(inputs=extractor(inputs), wd=weights_decay)
+    fused_ch = int(fpn_channels)
+    branch_ch = max(48, fused_ch // 2)
+    feat_inputs = [
+        keras.Input(shape=tuple(int(d) for d in t.shape[1:]), name=f"cn_c{i + 3}")
+        for i, t in enumerate(extractor.outputs)
+    ]
+    p3, _p4, _p5 = FPN(inputs=feat_inputs, wd=weights_decay, out_channels=fused_ch)
 
-    # Upsample FPN P3 (stride 8) -> stride 4 corner map (32x32 for 128x128 input).
+    # Upsample FPN P3 (stride 8) -> stride 4 corner map.
     up_p3 = layers.UpSampling2D(size=(2, 2), interpolation="bilinear", name="cn_up_s4")(p3)
-    feat_s4 = ConvBlock(up_p3, f=64, k=3, s=1, wd=weights_decay)
+    feat_s4 = ConvBlock(up_p3, f=fused_ch, k=3, s=1, wd=weights_decay)
 
     tl_out = _corner_branch(
-        feat_s4, TopLeftCornerPool(name="tl_corner_pool"), num_classes, weights_decay, prefix="tl"
+        feat_s4,
+        TopLeftCornerPool(name="tl_corner_pool"),
+        num_classes,
+        weights_decay,
+        prefix="tl",
+        branch_channels=branch_ch,
+        fused_channels=fused_ch,
     )
     br_out = _corner_branch(
-        feat_s4, BottomRightCornerPool(name="br_corner_pool"), num_classes, weights_decay, prefix="br"
+        feat_s4,
+        BottomRightCornerPool(name="br_corner_pool"),
+        num_classes,
+        weights_decay,
+        prefix="br",
+        branch_channels=branch_ch,
+        fused_channels=fused_ch,
     )
-    return keras.Model(inputs=inputs, outputs=[tl_out, br_out], name=name)
+    head_model = keras.Model(inputs=feat_inputs, outputs=[tl_out, br_out], name=f"{name}_head")
+
+    inputs = keras.Input(shape=input_shape, name="input_tensor")
+    full_model = keras.Model(inputs=inputs, outputs=head_model(extractor(inputs)), name=name)
+    full_model.extractor = extractor
+    full_model.head_model = head_model
+    return full_model
