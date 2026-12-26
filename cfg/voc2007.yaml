@@ -6,16 +6,16 @@ input_shape: [160, 160, 3]
 
 backbone_weights: imagenet
 backbone_alpha: 1.0
-fpn_channels: 96
+fpn_channels: 64
 max_num_objects: 16
 
-train_samples: 1200
-val_samples: 300
+train_samples: 800
+val_samples: 240
 augment_hflip: true
 
-batch_size: 16
-epochs: 28
-learning_rate: 0.0015
+batch_size: 32
+epochs: 18
+learning_rate: 0.002
 lr_schedule: cosine
 weights_decay: 0.0001
 

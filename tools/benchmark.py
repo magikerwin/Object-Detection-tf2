@@ -7,6 +7,7 @@ import base64
 import io
 import json
 from pathlib import Path
+import pickle
 
 import numpy as np
 from PIL import Image
@@ -14,7 +15,12 @@ from PIL import Image
 from algorithms.common.metrics import bbox_iou_np
 from algorithms.common.networks import getFeatureExtractor
 from dataset.synthetic import SYNTHETIC_DET_CLASSES, generate_detection_split
-from dataset.voc2007 import VOC_SUBSET_CLASSES, append_horizontal_flips, load_voc2007_split
+from dataset.voc2007 import (
+    VOC_SUBSET_CLASSES,
+    append_horizontal_flips,
+    default_voc_cache_dir,
+    load_voc2007_split,
+)
 from train import _extract_features_batched, train_and_evaluate
 
 
@@ -101,14 +107,14 @@ def _default_cfg_for_dataset(
         input_size = (160, 160)
         cfg = {
             "dataset": "voc2007",
-            "batch_size": int(batch_size or 16),
+            "batch_size": int(batch_size or 32),
             "input_shape": [input_size[0], input_size[1], 3],
             "num_classes": len(classes),
             "backbone_alpha": 1.0,
-            "fpn_channels": 96,
+            "fpn_channels": 64,
             "max_num_objects": 16,
             "augment_hflip": True,
-            "learning_rate": float(lr if lr is not None else 1.5e-3),
+            "learning_rate": float(lr if lr is not None else 2e-3),
             "lr_schedule": "cosine",
             "weights_decay": 1e-4,
             "steps": [8, 16, 32],
@@ -124,7 +130,7 @@ def _default_cfg_for_dataset(
             "ignore_thresh": 0.30,
             "fcos_scale_ranges": [[0.0, 0.16], [0.16, 0.34], [0.34, 2.0]],
         }
-        return cfg, classes, input_size, 1200, 300, 28
+        return cfg, classes, input_size, 800, 240, 18
 
     classes = list(SYNTHETIC_DET_CLASSES)
     input_size = (128, 128)
@@ -158,6 +164,7 @@ def run_benchmark(
     backbone_weights: str | None = "imagenet",
     seed: int = 42,
     output_json: str | Path | None = None,
+    refresh_cache: bool = False,
 ) -> dict:
     """Train and evaluate all three detectors on the exact same backbone & split."""
     cfg, classes, input_size, def_tr, def_va, def_ep = _default_cfg_for_dataset(
@@ -170,10 +177,18 @@ def run_benchmark(
     fpn_ch = int(cfg["fpn_channels"])
     max_obj = int(cfg["max_num_objects"])
 
+    cache_dir: Path | None = None
+    cache_key = f"{n_tr}_{n_va}_{n_ep}_{cfg['batch_size']}_{cfg['learning_rate']}_{alpha}_{fpn_ch}_{seed}"
+    if dataset == "voc2007" and backbone_weights == "imagenet":
+        cache_dir = default_voc_cache_dir() / "bench_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
     print(
         f"Shared benchmark | dataset={dataset} classes={classes} train={n_tr} val={n_va} "
-        f"epochs={n_ep} backbone=MobileNetV2(alpha={alpha})+FPN({fpn_ch}) "
-        f"weights={backbone_weights or 'none'} seed={seed}"
+        f"epochs={n_ep} batch={cfg['batch_size']} lr={cfg['learning_rate']} "
+        f"backbone=MobileNetV2(alpha={alpha})+FPN({fpn_ch}) "
+        f"weights={backbone_weights or 'none'} seed={seed}",
+        flush=True,
     )
 
     val_ids: list[str] | None = None
@@ -204,18 +219,26 @@ def run_benchmark(
     if did_hflip:
         train_data = append_horizontal_flips(train_data, input_size)
         cfg["augment_hflip"] = False
-        print(f"  Augmented train split with horizontal flips -> {len(train_data[0])} images")
+        print(f"  Augmented train split with horizontal flips -> {len(train_data[0])} images", flush=True)
 
     shared_feats = None
     if backbone_weights == "imagenet":
-        print("  Pre-extracting shared frozen MobileNetV2 pyramid features once ...")
-        extractor = getFeatureExtractor(
-            input_shape=tuple(cfg["input_shape"]),
-            backbone_weights="imagenet",
-            trainable_backbone=False,
-            backbone_alpha=alpha,
-        )
-        shared_feats = _extract_features_batched(extractor, train_data[0], batch_size=32)
+        feat_cache = cache_dir / f"feats_{cache_key}.npz" if cache_dir is not None else None
+        if feat_cache is not None and feat_cache.is_file() and not refresh_cache:
+            print(f"  Loading cached shared MobileNetV2 features from {feat_cache.name} ...", flush=True)
+            with np.load(feat_cache) as npz:
+                shared_feats = [npz["c3"], npz["c4"], npz["c5"]]
+        else:
+            print("  Pre-extracting shared frozen MobileNetV2 pyramid features once ...", flush=True)
+            extractor = getFeatureExtractor(
+                input_shape=tuple(cfg["input_shape"]),
+                backbone_weights="imagenet",
+                trainable_backbone=False,
+                backbone_alpha=alpha,
+            )
+            shared_feats = _extract_features_batched(extractor, train_data[0], batch_size=32)
+            if feat_cache is not None:
+                np.savez(feat_cache, c3=shared_feats[0], c4=shared_feats[1], c5=shared_feats[2])
 
     x_val, gt_b_val, gt_c_val, _, _ = val_data
     gt_boxes_norm_list: list[np.ndarray] = []
@@ -236,23 +259,33 @@ def run_benchmark(
         ("fcos", "FCOS (Anchor-Free + Center-ness)"),
         ("cornernet", "CornerNet-Lite (Paired Keypoints)"),
     ):
-        res = train_and_evaluate(
-            algo=algo,
-            cfg=cfg,
-            train_data=train_data,
-            val_data=val_data,
-            epochs=n_ep,
-            backbone_weights=backbone_weights,
-            seed=seed,
-            precomputed_train_feats=shared_feats,
-            verbose=True,
-        )
+        res_cache = cache_dir / f"res_{cache_key}_{algo}.pkl" if cache_dir is not None else None
+        if res_cache is not None and res_cache.is_file() and not refresh_cache:
+            print(f"  Loading cached result for {algo} from {res_cache.name}", flush=True)
+            with res_cache.open("rb") as f:
+                res = pickle.load(f)
+        else:
+            res = train_and_evaluate(
+                algo=algo,
+                cfg=cfg,
+                train_data=train_data,
+                val_data=val_data,
+                epochs=n_ep,
+                backbone_weights=backbone_weights,
+                seed=seed,
+                precomputed_train_feats=shared_feats,
+                verbose=True,
+            )
+            if res_cache is not None:
+                with res_cache.open("wb") as f:
+                    pickle.dump(res, f)
         m = res["metrics"]
         ap_str = " ".join(f"{classes[int(k)]}={v:.4f}" for k, v in m["per_class_ap50"].items())
         print(
             f"  -> {label}: mAP@50={m['map_50']:.4f} mAP@75={m['map_75']:.4f} "
             f"mAP@50:95={m['map_50_95']:.4f} recall@50={m['mean_recall_50']:.4f} "
-            f"infer={res['infer_ms_per_img']:.2f}ms/img | {ap_str}"
+            f"infer={res['infer_ms_per_img']:.2f}ms/img | {ap_str}",
+            flush=True,
         )
         results.append(
             {
@@ -344,7 +377,7 @@ def run_benchmark(
         out_path = Path(output_json)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        print(f"Saved benchmark results to {out_path}")
+        print(f"Saved benchmark results to {out_path}", flush=True)
     return payload
 
 
@@ -359,6 +392,7 @@ def main() -> None:
     parser.add_argument("--backbone-weights", type=str, default="imagenet")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output-json", type=str, default=None)
+    parser.add_argument("--refresh-cache", action="store_true")
     args = parser.parse_args()
 
     bw = None if args.backbone_weights.lower() == "none" else args.backbone_weights
@@ -372,6 +406,7 @@ def main() -> None:
         backbone_weights=bw,
         seed=args.seed,
         output_json=args.output_json,
+        refresh_cache=bool(args.refresh_cache),
     )
 
 
