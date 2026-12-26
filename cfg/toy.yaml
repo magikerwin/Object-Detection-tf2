@@ -1,16 +1,24 @@
-# general setting
+# General setting
+dataset: synthetic
 batch_size: 16
-input_shape: [224, 224, 3]
-num_classes: 1
-max_num_objects: 100
+input_shape: [128, 128, 3]
+num_classes: 3
+max_num_objects: 4
+train_samples: 256
+val_samples: 64
+epochs: 8
+learning_rate: 0.002
+weights_decay: 0.0001
+backbone_weights: imagenet
+# Optional TFRecord path when dataset: tfrecord
 dataset_path: './widerface_train.tfrecord'
 
-# anchors setting
+# RetinaNet anchors covering multi-scale P3/8, P4/16, P5/32 levels
 steps: [8, 16, 32]
 anchor_sizes: [
-  [4, 4], [8, 8], 
-  [16, 16], [32, 32], 
-  [64, 64], [128, 128]
+  [16, 16], [28, 28],
+  [36, 36], [52, 52],
+  [64, 64], [84, 84]
 ]
 match_thresh: 0.45
 ignore_thresh: 0.3
