@@ -11,8 +11,19 @@ from algorithms.common.networks import ConvBlock, FPN, getFeatureExtractor, prio
 
 def _cummax_right(x: tf.Tensor) -> tf.Tensor:
     """For each (y, x), compute max over [x .. W-1] via O(log W) doubling."""
-    w = tf.shape(x)[2]
     neg_inf = tf.constant(-1e9, dtype=x.dtype)
+    static_w = x.shape[2]
+    if static_w is not None:
+        t = x
+        shift = 1
+        shp = tf.shape(t)
+        while shift < int(static_w):
+            pad = tf.fill([shp[0], shp[1], shift, shp[3]], neg_inf)
+            t = tf.maximum(t, tf.concat([t[:, :, shift:, :], pad], axis=2))
+            shift *= 2
+        return t
+
+    w = tf.shape(x)[2]
 
     def cond(shift, _t):
         return shift < w
@@ -28,8 +39,19 @@ def _cummax_right(x: tf.Tensor) -> tf.Tensor:
 
 def _cummax_down(x: tf.Tensor) -> tf.Tensor:
     """For each (y, x), compute max over [y .. H-1] via O(log H) doubling."""
-    h = tf.shape(x)[1]
     neg_inf = tf.constant(-1e9, dtype=x.dtype)
+    static_h = x.shape[1]
+    if static_h is not None:
+        t = x
+        shift = 1
+        shp = tf.shape(t)
+        while shift < int(static_h):
+            pad = tf.fill([shp[0], shift, shp[2], shp[3]], neg_inf)
+            t = tf.maximum(t, tf.concat([t[:, shift:, :, :], pad], axis=1))
+            shift *= 2
+        return t
+
+    h = tf.shape(x)[1]
 
     def cond(shift, _t):
         return shift < h
@@ -45,8 +67,19 @@ def _cummax_down(x: tf.Tensor) -> tf.Tensor:
 
 def _cummax_left(x: tf.Tensor) -> tf.Tensor:
     """For each (y, x), compute max over [0 .. x] via O(log W) doubling."""
-    w = tf.shape(x)[2]
     neg_inf = tf.constant(-1e9, dtype=x.dtype)
+    static_w = x.shape[2]
+    if static_w is not None:
+        t = x
+        shift = 1
+        shp = tf.shape(t)
+        while shift < int(static_w):
+            pad = tf.fill([shp[0], shp[1], shift, shp[3]], neg_inf)
+            t = tf.maximum(t, tf.concat([pad, t[:, :, :-shift, :]], axis=2))
+            shift *= 2
+        return t
+
+    w = tf.shape(x)[2]
 
     def cond(shift, _t):
         return shift < w
@@ -62,8 +95,19 @@ def _cummax_left(x: tf.Tensor) -> tf.Tensor:
 
 def _cummax_up(x: tf.Tensor) -> tf.Tensor:
     """For each (y, x), compute max over [0 .. y] via O(log H) doubling."""
-    h = tf.shape(x)[1]
     neg_inf = tf.constant(-1e9, dtype=x.dtype)
+    static_h = x.shape[1]
+    if static_h is not None:
+        t = x
+        shift = 1
+        shp = tf.shape(t)
+        while shift < int(static_h):
+            pad = tf.fill([shp[0], shift, shp[2], shp[3]], neg_inf)
+            t = tf.maximum(t, tf.concat([pad, t[:, :-shift, :, :]], axis=1))
+            shift *= 2
+        return t
+
+    h = tf.shape(x)[1]
 
     def cond(shift, _t):
         return shift < h
