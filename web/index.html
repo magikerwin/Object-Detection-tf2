@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Object-Detection-tf2 | Kerwin Studio</title>
+    <meta name="description" content="Interactive Pascal VOC 2007 object detection lab comparing RetinaNet, FCOS, and CornerNet-Lite trained on a shared frozen MobileNetV2 + FPN backbone." />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='1' y='1' width='62' height='62' rx='15' fill='%23161B2E' stroke='%23F8F5EE' stroke-opacity='0.18' stroke-width='2'/%3E%3Cg fill='none' stroke='%23FF5A2C' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13 24 L13 13 L24 13'/%3E%3Cpath d='M40 13 L51 13 L51 24'/%3E%3Cpath d='M13 40 L13 51 L24 51'/%3E%3Cpath d='M40 51 L51 51 L51 40'/%3E%3C/g%3E%3Cpath d='M32 21 L44 43 L20 43 Z' fill='%23F8F5EE' fill-opacity='0.14' stroke='%23F8F5EE' stroke-opacity='0.72' stroke-width='1.8' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='32' r='4.2' fill='%2338BDF8'/%3E%3Ccircle cx='13' cy='13' r='3.2' fill='%232DD4BF' stroke='%23161B2E' stroke-width='1.2'/%3E%3Ccircle cx='51' cy='51' r='3.2' fill='%232DD4BF' stroke='%23161B2E' stroke-width='1.2'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="style.css?v=1" />
+</head>
+
+<body>
+    <div class="shell">
+        <nav class="top-bar" aria-label="Studio Navigation">
+            <div class="brand-group">
+                <a class="brand-mark" href="https://magikerwin.github.io/" aria-label="Kerwin Studio Home" title="Kerwin Studio | Object-Detection-tf2">
+                    <svg viewBox="0 0 64 64" aria-hidden="true">
+                        <g fill="none" stroke="#FF5A2C" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M13 24 L13 13 L24 13" />
+                            <path d="M40 13 L51 13 L51 24" />
+                            <path d="M13 40 L13 51 L24 51" />
+                            <path d="M40 51 L51 51 L51 40" />
+                        </g>
+                        <path d="M32 20 L45 43 L19 43 Z" fill="#F8F5EE" fill-opacity="0.16" stroke="#F8F5EE" stroke-opacity="0.78" stroke-width="2" stroke-linejoin="round" />
+                        <circle cx="32" cy="32" r="4.8" fill="#38BDF8" />
+                        <circle cx="13" cy="13" r="3.6" fill="#2DD4BF" stroke="#161B2E" stroke-width="1.3" />
+                        <circle cx="51" cy="51" r="3.6" fill="#2DD4BF" stroke="#161B2E" stroke-width="1.3" />
+                    </svg>
+                </a>
+                <a class="brand-crumb" href="https://magikerwin.github.io/">KERWIN <span>/ DET</span></a>
+            </div>
+            <div class="top-nav">
+                <div class="view-switch" id="view-switch" role="tablist" aria-label="View mode">
+                    <button type="button" class="view-tab active" role="tab" aria-selected="true" id="tab-view-lab" data-view="lab">Lab</button>
+                    <button type="button" class="view-tab" role="tab" aria-selected="false" id="tab-view-report" data-view="report">Report</button>
+                </div>
+                <a class="nav-link" href="https://github.com/magikerwin/Object-Detection-tf2" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+            </div>
+        </nav>
+
+        <div id="view-lab" class="view-pane">
+            <section class="workbench-head" aria-label="Interactive VOC 2007 Detection Lab">
+                <div class="head-row">
+                    <div>
+                        <span class="sec-kicker">01 · Interactive VOC 2007 Detection Lab</span>
+                        <h1>Three Single-Stage Detectors on Real Photos</h1>
+                        <p>Compare RetinaNet, FCOS, and CornerNet-Lite heads trained from scratch on a shared frozen ImageNet <code>MobileNetV2(α=1.0) + FPN(64)</code> backbone over Pascal VOC 2007 (<code>person</code>, <code>car</code>, <code>dog</code>).</p>
+                    </div>
+                    <span id="data-status" class="status-badge loading" role="status" aria-live="polite">Loading scenes...</span>
+                </div>
+
+                <div class="selector-deck">
+                    <div class="selector-container">
+                        <span class="selector-label">Lens</span>
+                        <div class="tabs" id="lens-tabs" role="tablist" aria-label="Inspection lens">
+                            <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-lens="compare">Compare</button>
+                            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-lens="heatmaps">Heatmaps</button>
+                            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-lens="anchors">Anchors</button>
+                        </div>
+                    </div>
+
+                    <div class="scene-picker-wrap">
+                        <label class="selector-label" for="scene-select">Scene</label>
+                        <select id="scene-select" class="scene-select" aria-label="Select validation photo"></select>
+                    </div>
+                </div>
+
+                <div class="intuition-banner" id="intuition-banner" aria-live="polite">
+                    <strong>Watch the IoU 0.50 → 0.75 flip:</strong> On real photos, RetinaNet leads coarse <code>mAP@50</code> (47.9%) while CornerNet-Lite leads tight <code>mAP@75</code> (17.1%, 2.1× RetinaNet). Toggle IoU below to watch <span class="cue-teal">TP boxes</span> turn <span class="cue-orange">FP</span> in real time.
+                </div>
+            </section>
+
+            <main class="workbench-grid">
+                <section class="stage-card" aria-label="Detector Visualization Stage">
+                    <div class="stage-top">
+                        <span class="stage-title" id="stage-title">Ground Truth vs. Three Detectors</span>
+                        <div class="telemetry-group">
+                            <span class="metric-pill" id="pill-iou">IoU ≥ 0.50</span>
+                            <span class="metric-pill accent" id="pill-score">Score ≥ 0.25</span>
+                        </div>
+                    </div>
+                    <div class="canvas-frame">
+                        <canvas id="stage-canvas" width="760" height="560"></canvas>
+                    </div>
+                    <div class="stage-foot">
+                        <span class="stage-hint" id="stage-hint">Toggle IoU or drag the score slider to recompute live TP / FP / FN</span>
+                        <div class="stage-legend" id="stage-legend"></div>
+                    </div>
+                </section>
+
+                <aside class="control-card" aria-label="Controls and Live Telemetry">
+                    <div class="field-group">
+                        <span class="field-label">1-Tap Contrast Scenes</span>
+                        <div id="scene-chips" class="contrast-row"></div>
+                    </div>
+
+                    <div class="readout-box" id="scene-note">
+                        Loading curated Pascal VOC 2007 validation scenes...
+                    </div>
+
+                    <hr class="panel-divider" />
+
+                    <!-- Compare controls -->
+                    <div class="mode-panel" id="panel-compare">
+                        <div class="field-group">
+                            <span class="field-label">IoU Match Threshold (watch boxes flip!)</span>
+                            <div class="seg-row" id="iou-toggle">
+                                <button type="button" class="contrast-btn active" data-iou="0.5">IoU ≥ 0.50 (Coarse)</button>
+                                <button type="button" class="contrast-btn" data-iou="0.75">IoU ≥ 0.75 (Tight)</button>
+                            </div>
+                        </div>
+
+                        <div class="field-group">
+                            <div class="field-head-row">
+                                <label class="field-label" for="score-slider">Confidence Threshold</label>
+                                <span class="slider-val" id="score-val">0.25</span>
+                            </div>
+                            <input type="range" id="score-slider" class="studio-slider" min="0.12" max="0.80" step="0.01" value="0.25" />
+                        </div>
+
+                        <div class="field-group">
+                            <span class="field-label">Live Scene Scoreboard (this photo)</span>
+                            <div class="score-table" id="scene-scoreboard"></div>
+                        </div>
+                    </div>
+
+                    <!-- Heatmaps controls -->
+                    <div class="mode-panel" id="panel-heatmaps" hidden>
+                        <div class="field-group">
+                            <span class="field-label">Internal Map Layer</span>
+                            <div class="seg-row" id="heatmap-toggle">
+                                <button type="button" class="contrast-btn active" data-hmap="fcos_ctr">FCOS Center-ness</button>
+                                <button type="button" class="contrast-btn" data-hmap="cn_both">CornerNet TL+BR</button>
+                                <button type="button" class="contrast-btn" data-hmap="cn_tl">TL Only</button>
+                                <button type="button" class="contrast-btn" data-hmap="cn_br">BR Only</button>
+                            </div>
+                        </div>
+
+                        <div class="field-group">
+                            <div class="field-head-row">
+                                <label class="field-label" for="hmap-alpha">Overlay Opacity</label>
+                                <span class="slider-val" id="hmap-alpha-val">68%</span>
+                            </div>
+                            <input type="range" id="hmap-alpha" class="studio-slider" min="0.20" max="0.95" step="0.05" value="0.68" />
+                        </div>
+
+                        <div class="field-group">
+                            <label class="toggle-row">
+                                <input type="checkbox" id="hmap-show-gt" checked />
+                                <span>Show Ground-Truth Boxes &amp; Empty Corners</span>
+                            </label>
+                        </div>
+
+                        <div class="readout-box" id="hmap-readout">
+                            Inspect predicted spatial activation maps directly over the 160×160 photograph.
+                        </div>
+                    </div>
+
+                    <!-- Anchors controls -->
+                    <div class="mode-panel" id="panel-anchors" hidden>
+                        <div class="field-group">
+                            <span class="field-label">FPN Pyramid Level</span>
+                            <div class="seg-row" id="level-toggle">
+                                <button type="button" class="contrast-btn active" data-level="0">P3/8 (small)</button>
+                                <button type="button" class="contrast-btn" data-level="1">P4/16 (mid)</button>
+                                <button type="button" class="contrast-btn" data-level="2">P5/32 (large)</button>
+                            </div>
+                        </div>
+
+                        <div class="readout-box" id="anchor-readout">
+                            Tap any spot on the photo to move the grid cell and compare RetinaNet's 6 multi-aspect anchors against FCOS's single center-point regression.
+                        </div>
+
+                        <div class="field-group">
+                            <span class="field-label">Best Anchor IoU at Selected Cell</span>
+                            <div class="score-list" id="anchor-iou-bars"></div>
+                        </div>
+                    </div>
+                </aside>
+            </main>
+
+            <section class="section-block" id="architecture">
+                <div class="section-header">
+                    <span class="sec-kicker">02 · Shared-Backbone Paradigm Comparison</span>
+                    <h2>Same Frozen Features, Three Ways to Propose a Box</h2>
+                    <p>All three detection heads consume identical <code>MobileNetV2(α=1.0)</code> pyramid tensors (<code>P3/8</code>, <code>P4/16</code>, <code>P5/32</code>) and <code>FPN(64)</code> channels.</p>
+                </div>
+
+                <div class="arch-grid">
+                    <article class="arch-card">
+                        <span class="arch-kicker amber">Anchor priors + Focal Loss</span>
+                        <h3>RetinaNet (2017)</h3>
+                        <p>Places 6 multi-aspect boxes (<code>1:1, 1:2, 2:1</code>) at every pyramid cell. Strong inductive bias helps coarse <code>mAP@50</code> on small real datasets.</p>
+                        <div class="arch-eq">FL(p<sub>t</sub>) = −<span class="sym-orange">α<sub>t</sub></span> (1 − p<sub>t</sub>)<sup>γ</sup> log(p<sub>t</sub>)</div>
+                        <p class="arch-key"><span class="sym-orange">α = 0.25</span>, γ = 2.0 · Smooth-L1 on IoU ≥ 0.45 priors</p>
+                    </article>
+
+                    <article class="arch-card">
+                        <span class="arch-kicker">Direct edge distances</span>
+                        <h3>FCOS (2019)</h3>
+                        <p>Drops anchors completely and regresses <code>(l, t, r, b)</code> from each foreground cell, multiplying probability by predicted center-ness.</p>
+                        <div class="arch-eq">c* = √(min(l,r)/max(l,r) · min(t,b)/max(t,b))</div>
+                        <p class="arch-key"><span class="sym-cyan">score = √(p<sub>cls</sub> · ĉ)</span> · weighted GIoU loss</p>
+                    </article>
+
+                    <article class="arch-card">
+                        <span class="arch-kicker teal">Paired stride-4 keypoints</span>
+                        <h3>CornerNet-Lite (2018)</h3>
+                        <p>Upsamples <code>P3</code> to stride 4 (<code>40×40</code>) and pools edge maxima into empty bbox corners, then pairs TL/BR keys via 1-D embeddings.</p>
+                        <div class="arch-eq"><span class="sym-teal">TL(y,x)</span> = max<sub>k≥x</sub> T(y,k) + max<sub>m≥y</sub> L(m,x)</div>
+                        <p class="arch-key"><span class="sym-teal">O(log W)</span> static unrolled shifts · Gaussian Focal + pull/push</p>
+                    </article>
+                </div>
+
+                <div class="section-cta-row">
+                    <button type="button" class="ghost-btn" data-goto-view="report">Read Engineering Report &amp; Ablations →</button>
+                </div>
+            </section>
+        </div>
+
+        <article id="view-report" class="view-pane report-sheet" hidden aria-label="Engineering Report">
+            <header class="report-hero">
+                <span class="sec-kicker">Engineering Report · Pascal VOC 2007 Verification</span>
+                <h1>Why Coarse mAP@50 Flips the Leaderboard on Real Photos</h1>
+                <p>RetinaNet, FCOS, and CornerNet-Lite heads trained from scratch in TensorFlow 2.16+ / Keras 3 on the exact same frozen ImageNet <code>MobileNetV2(α=1.0) + FPN(64)</code> features over 800 balanced Pascal VOC 2007 training photos (+ horizontal flips) and evaluated on 240 disjoint official validation photos.</p>
+            </header>
+
+            <section class="report-section" id="report-failure">
+                <div class="report-row">
+                    <div class="report-main">
+                        <span class="sec-kicker">01 · Failure Mode First</span>
+                        <h2>The mAP@50 vs. mAP@75 Reversal on Real Photographs</h2>
+                        <p>Looking only at coarse <code>mAP@50</code> crowns <strong>RetinaNet (47.9%)</strong> over FCOS (42.5%) and CornerNet-Lite (33.4%). Its 18 hand-shaped aspect-ratio anchors give a strong prior on 800 real photos with a frozen backbone—so finding a <em>rough</em> box is easy.</p>
+                        <p>Tightening the IoU bar to <code>0.75</code> completely flips the ranking: <strong>CornerNet-Lite hits 17.1% mAP@75 (2.08× RetinaNet's 8.2%)</strong> and claims <strong>#1 mAP@50:95 (17.6%)</strong> thanks to stride-4 (<code>40×40</code>) Corner Pooling and sub-pixel offsets. Its real-photo weakness is visible on <code>val #001145</code>: incomplete 1-D embedding convergence produces duplicate pairs sharing a top-left corner.</p>
+                    </div>
+                    <aside class="sidenote">
+                        <span class="sidenote-kicker">Small-Data Context</span>
+                        <p>In COCO papers (118K images, 800×1333, unfrozen ResNet-101/Hourglass-104), FCOS overtakes RetinaNet across all AP bands. On 800 frozen-feature CPU photos at 160×160, anchor priors still dominate coarse recall while stride-4 keypoints win tight localization.</p>
+                    </aside>
+                </div>
+
+                <figure class="report-fig">
+                    <div class="fig-head">
+                        <span class="fig-title">Leaderboard flip from mAP@50 to mAP@75 and FCOS confidence-scale gap</span>
+                        <button type="button" class="fig-link-btn" id="open-reversal-lab-btn">Test live in Lab ↗</button>
+                    </div>
+                    <div class="fig-split" id="fig-reversal"></div>
+                    <figcaption class="fig-caption">Left: RetinaNet leads mAP@50 (+5.3 pts), FCOS leads Recall@50 (70.3%), and CornerNet-Lite wins mAP@75 (2.08×) &amp; mAP@50:95. Right: mAP@75 retention relative to mAP@50.</figcaption>
+                </figure>
+            </section>
+
+            <section class="report-section" id="report-arch">
+                <div class="report-row">
+                    <div class="report-main">
+                        <span class="sec-kicker">02 · Shared Backbone &amp; Formulations</span>
+                        <h2>What Is Pretrained vs. Trained From Scratch</h2>
+                        <p>Only the <code>MobileNetV2(α=1.0)</code> feature extractor (~2.26M frozen ImageNet parameters, frozen BatchNorm stats) is reused across all three detectors. Every FPN neck layer, classification/regression head, <code>LearnableScale</code>, CornerPool block, and associative-embedding layer (<strong>373K–416K trainable params</strong>) is initialized and trained from scratch on the exact same cached pyramid tensors.</p>
+                    </div>
+                    <aside class="sidenote">
+                        <span class="sidenote-kicker">Why FCOS Scores Look Lower</span>
+                        <p>FCOS outputs <code>√(p_cls · centerness)</code>. Multiplying two probabilities naturally lowers raw confidence compared to RetinaNet's standalone sigmoid—even when the box is well centered.</p>
+                    </aside>
+                </div>
+
+                <div class="report-eq-grid">
+                    <div class="arch-card">
+                        <span class="arch-kicker amber">RetinaNet Loss</span>
+                        <div class="arch-eq">L = (2 · ∑ SL1<sub>pos</sub> + ∑ FL<sub>valid</sub>) / max(N<sub>pos</sub>, 1) + L2</div>
+                        <p class="arch-key">α = 0.25, γ = 2.0, β = 0.11 · π = 0.01 bias init</p>
+                    </div>
+                    <div class="arch-card">
+                        <span class="arch-kicker">FCOS Loss</span>
+                        <div class="arch-eq">L = L<sub>fl</sub> / N<sub>pos</sub> + 2 · wGIoU + L<sub>ctr</sub> / N<sub>pos</sub> + L2</div>
+                        <p class="arch-key">Weights GIoU by ground-truth center-ness c*</p>
+                    </div>
+                    <div class="arch-card">
+                        <span class="arch-kicker teal">CornerNet-Lite Loss</span>
+                        <div class="arch-eq">L = L<sub>gauss</sub> + L<sub>off</sub> + 0.1 · (L<sub>pull</sub> + L<sub>push</sub>) + L2</div>
+                        <p class="arch-key">Gaussian focal (α=2, β=4) + margin-1.0 AE</p>
+                    </div>
+                </div>
+
+                <figure class="report-fig">
+                    <div class="fig-head">
+                        <span class="fig-title">Shared frozen backbone feature flow and spatial output strides</span>
+                    </div>
+                    <div class="fig-split" id="fig-arch-flow"></div>
+                    <figcaption class="fig-caption">Left: shared MobileNetV2(α=1.0) → FPN(64) routing across all three heads. Right: trainable vs. frozen parameter breakdown.</figcaption>
+                </figure>
+            </section>
+
+            <section class="report-section" id="report-benchmarks">
+                <div class="report-row">
+                    <div class="report-main">
+                        <span class="sec-kicker">03 · Pascal VOC 2007 Evaluation &amp; Convergence</span>
+                        <h2>Per-Class AP Breakdown and 18-Epoch Training Curves</h2>
+                        <p id="bench-subtitle">Measured on disjoint official Pascal VOC 2007 validation photos (person, car, dog) at 160×160.</p>
+                    </div>
+                    <aside class="sidenote">
+                        <span class="sidenote-kicker">Class Balance</span>
+                        <p>Rare-first round-robin sampling keeps <strong>100% of VOC 2007 train <code>dog</code> and <code>car</code> scenes</strong> inside the 800-image subset, doubled to 1,600 views via box-safe horizontal flips.</p>
+                    </aside>
+                </div>
+
+                <figure class="report-fig">
+                    <div class="fig-head">
+                        <span class="fig-title">Per-class AP@50 (person, car, dog) and normalized 18-epoch loss trajectories</span>
+                    </div>
+                    <div class="fig-split" id="fig-class-loss"></div>
+                    <figcaption class="fig-caption">Plotted directly from assets/benchmark_results.json. Normalized loss divides each epoch by epoch 1.</figcaption>
+                </figure>
+
+                <div class="table-scroll">
+                    <table class="bench-table" id="bench-table">
+                        <thead>
+                            <tr>
+                                <th>Detector</th>
+                                <th class="num">mAP@50</th>
+                                <th class="num">mAP@75</th>
+                                <th class="num">mAP@50:95</th>
+                                <th class="num">Recall@50</th>
+                                <th class="num">Person</th>
+                                <th class="num">Car</th>
+                                <th class="num">Dog</th>
+                                <th class="num">Trainable</th>
+                                <th class="num">ms/img</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="report-section" id="report-audit">
+                <div class="report-row">
+                    <div class="report-main">
+                        <span class="sec-kicker">04 · Seven 2021 Bugs Fixed &amp; Reproducible CLI</span>
+                        <h2>Auditing Legacy TF2 Code Before Training</h2>
+                        <ul class="report-list">
+                            <li><strong>Broken <code>train.py</code> entry point:</strong> fixed missing <code>modules.utils</code> import, omitted <code>encode_func</code>, and 2-vs-3 tuple unpacking.</li>
+                            <li><strong>RetinaNet <code>H/W</code> coordinate swap:</strong> <code>x</code> divided by height and <code>y</code> by width (locked down with a non-square 96×128 test).</li>
+                            <li><strong><code>-1</code> dummy box leakage &amp; empty-scene NaNs:</strong> filtered padded boxes before IoU matching and guarded Focal Loss with <code>max(N_pos, 1)</code>.</li>
+                            <li><strong>Single-class hardcoding:</strong> generalized to multi-class alpha-Focal Loss with <code>π = 0.01</code> foreground bias initialization.</li>
+                            <li><strong>Fragile layer indices &amp; BN corruption:</strong> switched MobileNetV2 taps to canonical names and froze ImageNet BN running stats.</li>
+                            <li><strong>Dynamic <code>tf.while_loop</code> tape overhead:</strong> statically unrolled <code>O(log W)</code> CornerPool doubling shifts for fixed pyramid grids.</li>
+                            <li><strong>Safe YAML &amp; modern <code>tf.data</code>:</strong> switched to <code>yaml.safe_load</code>, <code>tf.data.AUTOTUNE</code>, and corrected RetinaNet's default model name.</li>
+                        </ul>
+                    </div>
+                    <aside class="sidenote">
+                        <span class="sidenote-kicker">Regression Guards</span>
+                        <p>9 automated tests in <code>tests/</code> lock down XML parsing, horizontal flips, non-square H/W round-trips, empty-corner pooling, GIoU gradients, and end-to-end loss reduction.</p>
+                    </aside>
+                </div>
+
+                <figure class="report-fig">
+                    <div class="fig-head">
+                        <span class="fig-title">Legacy 2021 bugs vs. verified Keras 3 VOC 2007 pipeline</span>
+                    </div>
+                    <div class="fig-split" id="fig-audit"></div>
+                </figure>
+
+                <pre class="code-strip">pip install --no-deps -e .
+pytest -v
+python -m tools.benchmark --dataset voc2007 --output-json assets/benchmark_results.json
+python -m tools.export_studio --benchmark-json assets/benchmark_results.json --output-json web/data/voc2007_studio.json</pre>
+            </section>
+        </article>
+
+        <footer class="studio-footer">
+            Built by <a href="https://magikerwin.github.io/">Kuan-Ying Huang (Kerwin)</a> ·
+            <a href="https://github.com/magikerwin/Object-Detection-tf2" target="_blank" rel="noopener noreferrer">magikerwin/Object-Detection-tf2</a>
+        </footer>
+    </div>
+
+    <script type="module" src="index.js?v=1"></script>
+</body>
+
+</html>
