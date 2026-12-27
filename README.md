@@ -1,7 +1,7 @@
 # <img src="assets/logo.svg" width="28" height="28" align="absmiddle" alt="Object-Detection-tf2" /> Single-Stage Object Detection in TensorFlow 2
 
 [![CI](https://github.com/magikerwin/Object-Detection-tf2/actions/workflows/ci.yml/badge.svg)](https://github.com/magikerwin/Object-Detection-tf2/actions/workflows/ci.yml)
-[**Interactive Lab →**](https://magikerwin.github.io/Object-Detection-tf2/?v=1) · [**Engineering Report →**](https://magikerwin.github.io/Object-Detection-tf2/?v=1#report)
+[**Lab →**](https://magikerwin.github.io/Object-Detection-tf2/?v=2) · [**Report →**](https://magikerwin.github.io/Object-Detection-tf2/?v=2#report)
 
 > Unofficial TensorFlow 2.16+ / Keras 3 implementations of **RetinaNet** (anchor-based), **FCOS** (anchor-free), and **CornerNet-Lite** (paired keypoints) benchmarked on real **Pascal VOC 2007** photographs (`person`, `car`, `dog`) using the exact same frozen ImageNet `MobileNetV2(alpha=1.0)` + `FPN(64)` backbone.
 
