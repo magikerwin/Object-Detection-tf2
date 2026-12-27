@@ -221,10 +221,12 @@ function populateSceneUI() {
     syncSceneControls();
 }
 
-function drawPill(ctx, text, x, y, bg, fg, occupied) {
-    ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
-    const padX = 4;
-    const h = 14;
+function drawPill(ctx, text, x, y, bg, fg, occupied, compact = false) {
+    ctx.font = compact
+        ? "700 8px ui-monospace, SFMono-Regular, Menlo, monospace"
+        : "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+    const padX = compact ? 3 : 4;
+    const h = compact ? 11 : 13;
     const w = Math.ceil(ctx.measureText(text).width) + padX * 2;
     let px = Math.max(2, Math.min(x, occupied.boundsW - w - 2));
     let py = y - h - 2;
@@ -364,6 +366,7 @@ function drawCompareStage(ctx, W, H, scene, img) {
 
         // Draw boxes
         const occupied = { ox: ix, oy: iy, boundsW: side, boundsH: side, rects: [] };
+        const compact = side < 175;
 
         if (panel.key === "gt") {
             scene.gt_boxes.forEach((b, i) => {
@@ -375,11 +378,13 @@ function drawCompareStage(ctx, W, H, scene, img) {
                 const bh = (b[3] - b[1]) * side;
                 ctx.save();
                 ctx.strokeStyle = colHex;
-                ctx.lineWidth = 2;
+                ctx.lineWidth = compact ? 1.6 : 2;
                 ctx.setLineDash([5, 3]);
                 ctx.strokeRect(bx, by, bw, bh);
                 ctx.restore();
-                drawPill(ctx, CLASS_SHORT[cid] || "obj", bx - ix, by - iy, colHex, "#101218", occupied);
+                if (!compact || i < 4) {
+                    drawPill(ctx, CLASS_SHORT[cid] || "obj", bx - ix, by - iy, colHex, "#101218", occupied, compact);
+                }
             });
             drawEmptyCornerRings(ctx, scene, ix, iy, side, side);
         } else {
@@ -390,7 +395,7 @@ function drawCompareStage(ctx, W, H, scene, img) {
                 state.scoreThresh,
                 state.iouThresh
             );
-            panel.sub = `TP ${matched.tp} · FP ${matched.fp}`;
+            panel.sub = compact ? `${matched.tp}/${matched.fp}` : `TP ${matched.tp} · FP ${matched.fp}`;
             sbRows.push(
                 `<div class="sb-row">
                     <span class="sb-name">${MODEL_META[panel.key].short}</span>
@@ -410,7 +415,7 @@ function drawCompareStage(ctx, W, H, scene, img) {
                 ctx.restore();
             });
 
-            // Draw detections (lowest score first so TP/high-score stay crisp)
+            // Draw box outlines (lowest score first so TP/high-score stay crisp)
             matched.items
                 .slice()
                 .reverse()
@@ -422,12 +427,21 @@ function drawCompareStage(ctx, W, H, scene, img) {
                     const stroke = p.isTp ? TP_COLOR : FP_COLOR;
                     ctx.save();
                     ctx.strokeStyle = stroke;
-                    ctx.lineWidth = p.isTp ? 2.2 : 1.7;
+                    ctx.globalAlpha = p.isTp ? 0.95 : 0.78;
+                    ctx.lineWidth = p.isTp ? (compact ? 1.8 : 2.2) : (compact ? 1.3 : 1.6);
                     ctx.strokeRect(bx, by, bw, bh);
                     ctx.restore();
-                    const lbl = `${CLASS_SHORT[p.class_id]} ${p.score.toFixed(2)}`;
-                    drawPill(ctx, lbl, bx - ix, by - iy, stroke, "#101218", occupied);
                 });
+
+            // Draw pill labels only for the highest-confidence detections to keep photos legible.
+            const maxLabels = compact ? 3 : 4;
+            matched.items.slice(0, maxLabels).forEach((p) => {
+                const stroke = p.isTp ? TP_COLOR : FP_COLOR;
+                const lbl = compact
+                    ? `${p.score.toFixed(2)}`
+                    : `${CLASS_SHORT[p.class_id]} ${p.score.toFixed(2)}`;
+                drawPill(ctx, lbl, p.box[0] * side, p.box[1] * side, stroke, "#101218", occupied, compact);
+            });
         }
         ctx.restore();
 
