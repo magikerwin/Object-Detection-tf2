@@ -1,4 +1,4 @@
-const DATA_URL = "./data/voc2007_studio.json?v=2";
+const DATA_URL = "./data/voc2007_studio.json?v=3";
 
 const MODEL_META = {
     retinanet: { label: "RetinaNet", short: "RetinaNet", color: "#F59E0B", ink: "#9a5b00", stroke: "#d97706" },
